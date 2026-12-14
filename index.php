@@ -4,7 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/includes/db.php';
 require_once __DIR__ . '/includes/layout.php';
 
-// Authenticated staff only. Session expiry/idle timeout is enforced inside require_login() (db.php).
+// Authenticated staff only. Session expiry/idle timeout is enforced inside require_login() (db.php). CONNECTION TEST
 require_login();
 
 $tab = $_GET['tab'] ?? 'overview';

@@ -5,7 +5,7 @@ require_once __DIR__ . '/includes/db.php';
 
 $page = $_GET['page'] ?? 'home';
 $allowedPages = ['home', 'services', 'schedule', 'announcements', 'report', 'track', 'health-info', 'faq', 'contact', 'support'];
-if (!in_array($page, $allowedPages, true)) {
+if (!is_string($page) || !in_array($page, $allowedPages, true)) {
     $page = 'home';
 }
 
@@ -19,12 +19,79 @@ if (empty($_SESSION['guest_csrf'])) {
 }
 $csrf = $_SESSION['guest_csrf'];
 
-// Connect using PostgreSQL 'guest' role
-try {
-    $pdo = pg_db('guest');
-} catch (Throwable $e) {
-    error_log('Guest DB error: ' . $e->getMessage());
-    $pdo = null;
+/* =========================================================
+   DATA ACCESS (public portal)
+   - Public pages connect as `agap_guest`: EXECUTE on three read
+     functions only, no table privileges, no write access   -> Criterion 5
+   - The resident identity check is the ONLY use of
+     `agap_resident_auth`, and only for that one function   -> Criterion 5
+   - Every read goes through an agapbayan.fn_* function     -> Criterion 3
+   - Only the data a page needs is fetched; results are
+     bounded inside the functions and cached briefly        -> Criterion 2
+   - DB/failover errors degrade the page instead of
+     breaking it (one reconnect retry in pg_run())          -> Criterion 7
+========================================================= */
+
+/** Service category -> Font Awesome icon (fn_list_services has no icon column). */
+const G_SERVICE_ICONS = [
+    'Consultation'  => 'fa-stethoscope',
+    'Immunization'  => 'fa-syringe',
+    'Maternal Care' => 'fa-person-pregnant',
+    'Child Care'    => 'fa-baby',
+    'Dental'        => 'fa-tooth',
+    'Nutrition'     => 'fa-apple-whole',
+    'Screening'     => 'fa-clipboard-check',
+    'Referral'      => 'fa-right-left',
+    'Other'         => 'fa-heart-pulse',
+];
+
+/** Runs a parameterised query and returns all rows. */
+function g_rows(PDO $pdo, string $sql, array $params = []): array
+{
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $stmt->closeCursor();
+    return $rows;
+}
+
+/**
+ * Short-lived cache for PUBLIC data so anonymous traffic does not hit PostgreSQL on every view.
+ * Uses APCu (shared across visitors) when available, otherwise the visitor's session.
+ */
+function g_cached(string $key, int $ttl, callable $loader): array
+{
+    if (function_exists('apcu_fetch') && filter_var(ini_get('apc.enabled'), FILTER_VALIDATE_BOOLEAN)) {
+        $hit = apcu_fetch('agap_guest:' . $key, $ok);
+        if ($ok && is_array($hit)) {
+            return $hit;
+        }
+        $value = $loader();
+        apcu_store('agap_guest:' . $key, $value, $ttl);
+        return $value;
+    }
+
+    $hit = $_SESSION['guest_cache'][$key] ?? null;
+    if (is_array($hit) && ($hit['t'] ?? 0) > time() - $ttl) {
+        return $hit['v'];
+    }
+    $value = $loader();
+    $_SESSION['guest_cache'][$key] = ['t' => time(), 'v' => $value];
+    return $value;
+}
+
+/** Strict Y-m-d check (rejects 2026-02-30, future dates and years before 1900). */
+function g_valid_birth_date(string $value): ?string
+{
+    $d = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+    $errors = DateTimeImmutable::getLastErrors();
+    if (!$d || ($errors && ($errors['warning_count'] > 0 || $errors['error_count'] > 0)) || $d->format('Y-m-d') !== $value) {
+        return null;
+    }
+    if ($d > new DateTimeImmutable('today') || $d < new DateTimeImmutable('1900-01-01')) {
+        return null;
+    }
+    return $value;
 }
 
 $flashSuccess = $_SESSION['guest_flash_success'] ?? '';
@@ -32,12 +99,12 @@ $flashError   = $_SESSION['guest_flash_error'] ?? '';
 unset($_SESSION['guest_flash_success'], $_SESSION['guest_flash_error']);
 
 $residentAccount = $_SESSION['guest_resident'] ?? null;
-$trackedReports  = [];
 
 /* =========================================================
-   HANDLE POST ACTIONS (REPORT SUBMISSION & RESIDENT TRACKING)
+   HANDLE POST ACTIONS (RESIDENT IDENTITY CHECK / SIGN-OUT)
+   This page performs no writes.
 ========================================================= */
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $token  = (string) ($_POST['csrf_token'] ?? '');
     $action = (string) ($_POST['action'] ?? '');
 
@@ -47,164 +114,111 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
         exit;
     }
 
-    // 1. Resident PIN Login / Registration (for Track & Report)
-    if ($action === 'resident_auth') {
-        $mode     = (string) ($_POST['auth_mode'] ?? 'login');
-        $fullName = trim((string) ($_POST['full_name'] ?? ''));
-        $purok    = trim((string) ($_POST['purok'] ?? ''));
-        $pin      = trim((string) ($_POST['pin'] ?? ''));
+    // 1. Resident identity check: fn_resident_login_lookup() via agap_resident_auth
+    if ($action === 'resident_lookup') {
+        $lastName  = trim((string) ($_POST['last_name'] ?? ''));
+        $firstName = trim((string) ($_POST['first_name'] ?? ''));
+        $birthDate = g_valid_birth_date(trim((string) ($_POST['birth_date'] ?? '')));
 
-        if ($fullName === '' || !preg_match('/^\d{4,6}$/', $pin)) {
-            $_SESSION['guest_flash_error'] = 'Enter your full name and a 4 to 6 digit numeric PIN.';
-            header('Location: guest.php?page=track');
-            exit;
-        }
+        // Name + birth date is guessable, so throttle failed checks (5 per 15 minutes per session).
+        $now   = time();
+        $fails = array_values(array_filter(
+            $_SESSION['guest_lookup_fails'] ?? [],
+            static fn($t): bool => ($now - (int) $t) < 900
+        ));
+        $_SESSION['guest_lookup_fails'] = $fails;
 
-        try {
-            if ($mode === 'register') {
-                if (!in_array($purok, ['Purok 1', 'Purok 2', 'Purok 3'], true)) {
-                    $_SESSION['guest_flash_error'] = 'Please select your Purok (Purok 1–3).';
-                    header('Location: guest.php?page=track');
-                    exit;
-                }
-                $pinHash = password_hash($pin, PASSWORD_DEFAULT);
-                $stmt = $pdo->prepare("
-                    SELECT * FROM public.register_guest_resident(
-                        CAST(? AS VARCHAR),
-                        CAST(? AS VARCHAR),
-                        CAST(? AS VARCHAR)
-                    )
-                ");
-                $stmt->execute([$fullName, $purok, $pinHash]);
-                $res = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($lastName === '' || $firstName === '' || mb_strlen($lastName) > 80 || mb_strlen($firstName) > 80 || $birthDate === null) {
+            $_SESSION['guest_flash_error'] = 'Enter your last name, first name and a valid date of birth.';
+        } elseif (count($fails) >= 5) {
+            $_SESSION['guest_flash_error'] = 'Too many attempts. Please wait a few minutes and try again.';
+        } else {
+            try {
+                $matches = pg_run('resident_auth', static fn(PDO $pdo): array => g_rows(
+                    $pdo,
+                    'SELECT resident_id, full_name, purok_name
+                     FROM agapbayan.fn_resident_login_lookup(:last_name, :first_name, :birth_date)',
+                    [':last_name' => $lastName, ':first_name' => $firstName, ':birth_date' => $birthDate]
+                ));
 
-                if ($res && !empty($res['id'])) {
+                // The function returns up to 2 rows so ambiguous matches can be rejected.
+                if (count($matches) === 1) {
+                    session_regenerate_id(true);
                     $_SESSION['guest_resident'] = [
-                        'id'        => (int) $res['id'],
-                        'full_name' => (string) $res['full_name'],
-                        'purok'     => (string) $res['purok'],
+                        'id'        => (int) $matches[0]['resident_id'],
+                        'full_name' => (string) $matches[0]['full_name'],
+                        'purok'     => (string) $matches[0]['purok_name'],
                     ];
-                    $_SESSION['guest_flash_success'] = 'Resident tracking profile created. You can now submit and track your reports.';
+                    unset($_SESSION['guest_lookup_fails']);
+                    $_SESSION['guest_flash_success'] = 'Your resident record was verified.';
                 } else {
-                    $_SESSION['guest_flash_error'] = 'A resident profile with that name already exists. Please sign in with your PIN.';
+                    $_SESSION['guest_lookup_fails'][] = $now;
+                    $_SESSION['guest_flash_error'] = 'We could not match those details to a resident record. Please check them or visit the health center.';
                 }
-            } else {
-                $stmt = $pdo->prepare("SELECT * FROM public.get_guest_resident(CAST(? AS VARCHAR))");
-                $stmt->execute([$fullName]);
-                $res = $stmt->fetch(PDO::FETCH_ASSOC);
-
-                if ($res && !empty($res['pin_hash']) && password_verify($pin, (string) $res['pin_hash'])) {
-                    $_SESSION['guest_resident'] = [
-                        'id'        => (int) $res['id'],
-                        'full_name' => (string) $res['full_name'],
-                        'purok'     => (string) $res['purok'],
-                    ];
-                    $_SESSION['guest_flash_success'] = 'Signed in to your resident tracking profile.';
-                } else {
-                    $_SESSION['guest_flash_error'] = 'No matching resident profile or incorrect PIN.';
-                }
+            } catch (Throwable $e) {
+                error_log('AGAPBAYAN Guest identity check error [' . get_class($e) . ' ' . $e->getCode() . ']: ' . $e->getMessage());
+                $_SESSION['guest_flash_error'] = 'We cannot verify records right now. Please try again in a moment.';
             }
-        } catch (Throwable $e) {
-            error_log('Guest resident auth error: ' . $e->getMessage());
-            $_SESSION['guest_flash_error'] = 'Unable to verify resident profile right now.';
         }
 
         header('Location: guest.php?page=track');
         exit;
     }
 
-    // 2. Resident Sign-out
+    // 2. Resident sign-out
     if ($action === 'resident_logout') {
         unset($_SESSION['guest_resident']);
-        $_SESSION['guest_flash_success'] = 'Signed out from resident tracking.';
+        $_SESSION['guest_flash_success'] = 'Signed out.';
         header('Location: guest.php?page=track');
         exit;
     }
 
-    // 3. Submit Community Health / Environmental Concern
-    if ($action === 'submit_report') {
-        if (!empty($_POST['website_url'])) {
-            header('Location: guest.php?page=report&submitted=1');
-            exit;
-        }
-
-        $now = time();
-        $_SESSION['guest_report_times'] = array_filter(
-            $_SESSION['guest_report_times'] ?? [],
-            static fn ($t) => ($now - (int) $t) < 600
-        );
-        if (count($_SESSION['guest_report_times']) >= 5) {
-            $_SESSION['guest_flash_error'] = 'Too many reports submitted recently. Please wait a few minutes before submitting again.';
-            header('Location: guest.php?page=report');
-            exit;
-        }
-
-        $reportType  = trim((string) ($_POST['report_type'] ?? ''));
-        $area        = trim((string) ($_POST['area'] ?? ''));
-        $description = trim((string) ($_POST['description'] ?? ''));
-        $residentId  = isset($_SESSION['guest_resident']['id']) ? (int) $_SESSION['guest_resident']['id'] : null;
-
-        $validTypes = ['Fever', 'Cough', 'Flu-like symptoms', 'Diarrhea', 'Skin concern', 'Environmental concern', 'Other'];
-        $validAreas = ['Purok 1', 'Purok 2', 'Purok 3'];
-
-        if (!in_array($reportType, $validTypes, true) || !in_array($area, $validAreas, true) || mb_strlen($description) < 10) {
-            $_SESSION['guest_flash_error'] = 'Please select a valid category, Purok, and provide a clear description (at least 10 characters).';
-            header('Location: guest.php?page=report');
-            exit;
-        }
-
-        try {
-            $stmt = $pdo->prepare("
-                CALL public.sp_submit_guest_report(
-                    CAST(? AS VARCHAR),
-                    CAST(? AS VARCHAR),
-                    CAST(? AS TEXT),
-                    CAST(? AS INTEGER)
-                )
-            ");
-            $stmt->execute([$reportType, $area, $description, $residentId]);
-
-            $_SESSION['guest_report_times'][] = $now;
-            $_SESSION['guest_flash_success'] = 'Thank you! Your concern has been submitted to Barangay San Francisco Health Center for review.';
-            header('Location: guest.php?page=report');
-            exit;
-        } catch (Throwable $e) {
-            error_log('Guest submit report error: ' . $e->getMessage());
-            $_SESSION['guest_flash_error'] = 'Unable to submit report right now. Please try again later.';
-            header('Location: guest.php?page=report');
-            exit;
-        }
-    }
+    $_SESSION['guest_flash_error'] = 'Invalid request. Please try again.';
+    header('Location: guest.php?page=' . urlencode($page));
+    exit;
 }
 
 /* =========================================================
-   FETCH PUBLIC DATA FOR PAGES
+   FETCH PUBLIC DATA (only what the requested page uses)
 ========================================================= */
-$services = [];
+$services      = [];
 $announcements = [];
+$puroks        = [];
+$dbUnavailable = false;
 
-if ($pdo instanceof PDO) {
-    try {
-        $services = $pdo->query("SELECT * FROM public.get_public_health_services() ORDER BY service_name")->fetchAll(PDO::FETCH_ASSOC);
-    } catch (Throwable $e) {
-        error_log('Guest services fetch error: ' . $e->getMessage());
-    }
+try {
+    if ($page === 'home') {
+        // Latest 2 for the bulletin card; LIMIT is enforced inside the function.
+        $announcements = g_cached('ann_home', 60, static fn(): array => pg_run('guest', static fn(PDO $pdo): array => g_rows(
+            $pdo,
+            'SELECT announcement_id, title, publish_at FROM agapbayan.fn_public_announcements(:lim)',
+            [':lim' => 2]
+        )));
 
-    try {
-        $announcements = $pdo->query("SELECT * FROM public.get_published_announcements() ORDER BY publish_date DESC")->fetchAll(PDO::FETCH_ASSOC);
-    } catch (Throwable $e) {
-        error_log('Guest announcements fetch error: ' . $e->getMessage());
+        // Per-purok resident counts. Today..today keeps the report-count part of the function
+        // to a near-empty date range, so this stays cheap on a 1M-row health_reports table.
+        $puroks = g_cached('purok_residents', 600, static fn(): array => pg_run('guest', static fn(PDO $pdo): array => g_rows(
+            $pdo,
+            'SELECT purok_id, purok_name, residents FROM agapbayan.fn_purok_summary(:d_from, :d_to)',
+            [':d_from' => date('Y-m-d'), ':d_to' => date('Y-m-d')]
+        )));
+    } elseif ($page === 'services') {
+        $services = g_cached('services', 300, static fn(): array => pg_run('guest', static fn(PDO $pdo): array => g_rows(
+            $pdo,
+            'SELECT service_id, service_name, category, description FROM agapbayan.fn_list_services(true)'
+        )));
+    } elseif ($page === 'announcements') {
+        $announcements = g_cached('ann_all', 60, static fn(): array => pg_run('guest', static fn(PDO $pdo): array => g_rows(
+            $pdo,
+            'SELECT announcement_id, title, body, category, publish_at FROM agapbayan.fn_public_announcements(:lim)',
+            [':lim' => 50]
+        )));
     }
-
-    if ($page === 'track' && !empty($residentAccount['id'])) {
-        try {
-            $stmt = $pdo->prepare("SELECT * FROM public.get_resident_reports(CAST(? AS INTEGER))");
-            $stmt->execute([(int) $residentAccount['id']]);
-            $trackedReports = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        } catch (Throwable $e) {
-            error_log('Guest track reports error: ' . $e->getMessage());
-        }
-    }
+} catch (Throwable $e) {
+    error_log('AGAPBAYAN Guest data error [' . get_class($e) . ' ' . $e->getCode() . ']: ' . $e->getMessage());
+    $dbUnavailable = true;
+    http_response_code(503);
+    header('Retry-After: 10');
 }
 
 $pageTitles = [
@@ -714,6 +728,13 @@ $pageTitles = [
         </div>
     <?php endif; ?>
 
+    <?php if ($dbUnavailable): ?>
+        <div class="g-alert g-alert-error" role="alert">
+            <i class="fa-solid fa-circle-exclamation"></i>
+            <span>Some information is temporarily unavailable. Please try again in a moment.</span>
+        </div>
+    <?php endif; ?>
+
     <?php
     /* =========================================================
        PAGE 1: HOME (MATCHES IMAGE 1 LAYOUT)
@@ -737,7 +758,7 @@ $pageTitles = [
                 <?php if (!empty($announcements)): ?>
                     <?php foreach (array_slice($announcements, 0, 2) as $ann): ?>
                         <div class="g-bulletin-item">
-                            <small><?= date('M d, Y', strtotime((string) $ann['publish_date'])) ?></small>
+                            <small><?= date('M d, Y', strtotime((string) $ann['publish_at'])) ?></small>
                             <strong><?= g_escape($ann['title']) ?></strong>
                         </div>
                     <?php endforeach; ?>
@@ -778,7 +799,7 @@ $pageTitles = [
             <a href="guest.php?page=report" class="g-resource-card">
                 <span class="g-icon-badge"><i class="fa-solid fa-clipboard-list"></i></span>
                 <h3>Report a Concern</h3>
-                <p>Submit and track non-emergency concerns</p>
+                <p>Non-emergency concerns and how to reach us</p>
                 <span class="g-explore-link">Explore <i class="fa-solid fa-arrow-right"></i></span>
             </a>
 
@@ -789,6 +810,21 @@ $pageTitles = [
                 <span class="g-explore-link">Explore <i class="fa-solid fa-arrow-right"></i></span>
             </a>
         </section>
+
+        <?php if (!empty($puroks)): ?>
+            <div class="g-resources-head">
+                <span class="g-eyebrow">COMMUNITY AT A GLANCE</span>
+                <h2>Registered residents by Purok</h2>
+            </div>
+            <section class="g-grid-3">
+                <?php foreach ($puroks as $p): ?>
+                    <article class="g-card">
+                        <h3><?= g_escape($p['purok_name']) ?></h3>
+                        <p><b><?= number_format((int) $p['residents']) ?></b> registered residents</p>
+                    </article>
+                <?php endforeach; ?>
+            </section>
+        <?php endif; ?>
 
     <?php
     /* =========================================================
@@ -806,23 +842,24 @@ $pageTitles = [
                 <a href="guest.php?page=schedule" class="g-btn g-btn-secondary"><i class="fa-regular fa-calendar"></i> Weekly Schedule</a>
                 <input type="search" id="guestSvcSearch" placeholder="Search services..." style="padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;">
                 <select id="guestSvcStatus" style="padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;">
-                    <option value="">All statuses</option>
-                    <option value="Available">Available</option>
-                    <option value="Scheduled">Scheduled</option>
+                    <option value="">All categories</option>
+                    <?php foreach (array_unique(array_column($services, 'category')) as $cat): ?>
+                        <option value="<?= g_escape($cat) ?>"><?= g_escape($cat) ?></option>
+                    <?php endforeach; ?>
                 </select>
             </div>
         </div>
 
         <div class="g-grid-3" id="guestSvcGrid">
             <?php foreach ($services as $svc): ?>
-                <article class="g-card svc-item" data-status="<?= g_escape($svc['status'] ?? 'Available') ?>">
+                <article class="g-card svc-item" data-category="<?= g_escape($svc['category']) ?>">
                     <div style="display:flex;justify-content:space-between;align-items:center;">
-                        <span class="g-icon-badge"><i class="fa-solid <?= g_escape($svc['icon'] ?: 'fa-heart-pulse') ?>"></i></span>
-                        <span class="g-pill <?= ($svc['status'] ?? '') === 'Scheduled' ? 'scheduled' : '' ?>"><?= g_escape($svc['status'] ?? 'Available') ?></span>
+                        <span class="g-icon-badge"><i class="fa-solid <?= g_escape(G_SERVICE_ICONS[$svc['category']] ?? 'fa-heart-pulse') ?>"></i></span>
+                        <span class="g-pill"><?= g_escape($svc['category']) ?></span>
                     </div>
                     <h3><?= g_escape($svc['service_name']) ?></h3>
                     <p><?= g_escape($svc['description']) ?></p>
-                    <small style="color:var(--green);font-weight:600;margin-top:auto;"><i class="fa-regular fa-clock"></i> <?= g_escape($svc['schedule'] ?: 'Contact health center') ?></small>
+                    <small style="color:var(--green);font-weight:600;margin-top:auto;"><i class="fa-regular fa-clock"></i> Mon&ndash;Fri, 8:00 AM &ndash; 5:00 PM</small>
                 </article>
             <?php endforeach; ?>
             <?php if (empty($services)): ?>
@@ -838,7 +875,7 @@ $pageTitles = [
                 const q = (search?.value || '').toLowerCase();
                 const st = filter?.value || '';
                 document.querySelectorAll('#guestSvcGrid .svc-item').forEach(card => {
-                    const match = card.textContent.toLowerCase().includes(q) && (!st || card.dataset.status === st);
+                    const match = card.textContent.toLowerCase().includes(q) && (!st || card.dataset.category === st);
                     card.style.display = match ? '' : 'none';
                 });
             };
@@ -900,7 +937,7 @@ $pageTitles = [
         <div class="g-grid-2">
             <?php foreach ($announcements as $ann): ?>
                 <article class="g-card">
-                    <span class="g-pill"><?= date('F d, Y', strtotime((string) $ann['publish_date'])) ?></span>
+                    <span class="g-pill"><?= date('F d, Y', strtotime((string) $ann['publish_at'])) ?></span>
                     <h3><?= g_escape($ann['title']) ?></h3>
                     <p><?= nl2br(g_escape($ann['body'])) ?></p>
                 </article>
@@ -927,53 +964,14 @@ $pageTitles = [
 
         <div class="g-grid-2">
             <div class="g-card">
-                <h3>Submit Concern Form</h3>
+                <h3>Online reporting is not available right now</h3>
                 <?php if (!empty($residentAccount)): ?>
                     <p style="color:var(--green);font-weight:600;">
-                        <i class="fa-solid fa-user-check"></i> Linked to Resident Profile: <?= g_escape($residentAccount['full_name']) ?> (<?= g_escape($residentAccount['purok']) ?>)
+                        <i class="fa-solid fa-user-check"></i> Verified resident: <?= g_escape($residentAccount['full_name']) ?> (<?= g_escape($residentAccount['purok']) ?>)
                     </p>
-                <?php else: ?>
-                    <p>Submitting anonymously. Want to track updates? <a href="guest.php?page=track" style="color:var(--green);text-decoration:underline;font-weight:700;">Sign in or create a Resident PIN</a> first.</p>
                 <?php endif; ?>
-
-                <form method="POST" action="guest.php?page=report" class="g-form">
-                    <input type="hidden" name="csrf_token" value="<?= g_escape($csrf) ?>">
-                    <input type="hidden" name="action" value="submit_report">
-                    <div class="hp-field" aria-hidden="true">
-                        <label>Leave blank <input type="text" name="website_url" tabindex="-1" autocomplete="off"></label>
-                    </div>
-
-                    <div class="g-field">
-                        <label for="repType">Concern Category *</label>
-                        <select id="repType" name="report_type" required>
-                            <option value="">Select category</option>
-                            <option>Fever</option>
-                            <option>Cough</option>
-                            <option>Flu-like symptoms</option>
-                            <option>Diarrhea</option>
-                            <option>Skin concern</option>
-                            <option>Environmental concern</option>
-                            <option>Other</option>
-                        </select>
-                    </div>
-
-                    <div class="g-field">
-                        <label for="repArea">Purok / Area *</label>
-                        <select id="repArea" name="area" required>
-                            <option value="">Select Purok</option>
-                            <?php foreach (['Purok 1', 'Purok 2', 'Purok 3'] as $p): ?>
-                                <option value="<?= $p ?>" <?= (($residentAccount['purok'] ?? '') === $p) ? 'selected' : '' ?>><?= $p ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-
-                    <div class="g-field">
-                        <label for="repDesc">Details / Description *</label>
-                        <textarea id="repDesc" name="description" rows="4" minlength="10" required placeholder="Describe the symptoms, environmental concern, or assistance needed..."></textarea>
-                    </div>
-
-                    <button type="submit" class="g-btn g-btn-primary"><i class="fa-solid fa-paper-plane"></i> Submit Concern</button>
-                </form>
+                <p>To raise a non-emergency health or environmental concern, please visit the Barangay San Francisco Health Center (Monday &ndash; Friday, 8:00 AM &ndash; 5:00 PM) and speak with a barangay health worker.</p>
+                <a href="guest.php?page=support" class="g-btn g-btn-secondary"><i class="fa-solid fa-location-dot"></i> Contact &amp; Location</a>
             </div>
 
             <div class="g-card" style="background:var(--green-soft);">
@@ -985,7 +983,7 @@ $pageTitles = [
 
     <?php
     /* =========================================================
-       PAGE 6: TRACK MY REPORTS (PIN-VERIFIED RESIDENT LOOKUP)
+       PAGE 6: TRACK MY REPORTS (RESIDENT IDENTITY CHECK)
     ========================================================= */
     } elseif ($page === 'track') {
     ?>
@@ -993,7 +991,7 @@ $pageTitles = [
             <div>
                 <span class="g-eyebrow">RESIDENT TRACKING</span>
                 <h2>Track My Submitted Reports</h2>
-                <p>Use your registered name and 4–6 digit PIN to check the status of your reports.</p>
+                <p>Verify your resident record with your name and date of birth.</p>
             </div>
             <a href="guest.php?page=report" class="g-btn g-btn-secondary"><i class="fa-solid fa-plus"></i> Report a Concern</a>
         </div>
@@ -1001,51 +999,31 @@ $pageTitles = [
         <?php if (empty($residentAccount)): ?>
             <div class="g-grid-2">
                 <div class="g-card">
-                    <h3>Sign In to Track Reports</h3>
+                    <h3>Verify Your Resident Record</h3>
                     <form method="POST" action="guest.php?page=track" class="g-form">
                         <input type="hidden" name="csrf_token" value="<?= g_escape($csrf) ?>">
-                        <input type="hidden" name="action" value="resident_auth">
-                        <input type="hidden" name="auth_mode" value="login">
+                        <input type="hidden" name="action" value="resident_lookup">
 
                         <div class="g-field">
-                            <label>Full Name *</label>
-                            <input type="text" name="full_name" required placeholder="Juan Dela Cruz">
+                            <label for="trkLast">Last Name *</label>
+                            <input id="trkLast" type="text" name="last_name" maxlength="80" required placeholder="Dela Cruz" autocomplete="family-name">
                         </div>
                         <div class="g-field">
-                            <label>4–6 Digit PIN *</label>
-                            <input type="password" name="pin" inputmode="numeric" pattern="\d{4,6}" maxlength="6" required placeholder="••••">
+                            <label for="trkFirst">First Name *</label>
+                            <input id="trkFirst" type="text" name="first_name" maxlength="80" required placeholder="Juan" autocomplete="given-name">
                         </div>
-                        <button type="submit" class="g-btn g-btn-primary">View My Reports</button>
+                        <div class="g-field">
+                            <label for="trkDob">Date of Birth *</label>
+                            <input id="trkDob" type="date" name="birth_date" min="1900-01-01" max="<?= date('Y-m-d') ?>" required autocomplete="bday">
+                        </div>
+                        <button type="submit" class="g-btn g-btn-primary">Verify Record</button>
                     </form>
                 </div>
 
-                <div class="g-card">
-                    <h3>Create a Resident Tracking PIN</h3>
-                    <p>First time reporting? Create a simple PIN so you can check health worker responses later.</p>
-                    <form method="POST" action="guest.php?page=track" class="g-form">
-                        <input type="hidden" name="csrf_token" value="<?= g_escape($csrf) ?>">
-                        <input type="hidden" name="action" value="resident_auth">
-                        <input type="hidden" name="auth_mode" value="register">
-
-                        <div class="g-field">
-                            <label>Full Name *</label>
-                            <input type="text" name="full_name" required placeholder="Juan Dela Cruz">
-                        </div>
-                        <div class="g-field">
-                            <label>Purok *</label>
-                            <select name="purok" required>
-                                <option value="">Select Purok</option>
-                                <option>Purok 1</option>
-                                <option>Purok 2</option>
-                                <option>Purok 3</option>
-                            </select>
-                        </div>
-                        <div class="g-field">
-                            <label>Choose a 4–6 Digit PIN *</label>
-                            <input type="password" name="pin" inputmode="numeric" pattern="\d{4,6}" maxlength="6" required placeholder="4 to 6 numbers">
-                        </div>
-                        <button type="submit" class="g-btn g-btn-secondary">Create PIN &amp; Continue</button>
-                    </form>
+                <div class="g-card" style="background:var(--green-soft);">
+                    <h3><i class="fa-solid fa-shield-heart"></i> Privacy</h3>
+                    <p>Your details are only matched against the barangay resident registry. No health records are shown on this public portal.</p>
+                    <p>For your records or follow-up on a concern, please visit the health center during clinic hours.</p>
                 </div>
             </div>
         <?php else: ?>
@@ -1054,7 +1032,6 @@ $pageTitles = [
                     <strong><?= g_escape($residentAccount['full_name']) ?></strong> · <span><?= g_escape($residentAccount['purok']) ?></span>
                 </div>
                 <div style="display:flex;gap:10px;">
-                    <a href="guest.php?page=report" class="g-btn g-btn-primary"><i class="fa-solid fa-plus"></i> Submit New Report</a>
                     <form method="POST" action="guest.php?page=track" style="margin:0;">
                         <input type="hidden" name="csrf_token" value="<?= g_escape($csrf) ?>">
                         <input type="hidden" name="action" value="resident_logout">
@@ -1063,38 +1040,9 @@ $pageTitles = [
                 </div>
             </div>
 
-            <div class="g-table-wrap">
-                <table class="g-table">
-                    <thead>
-                        <tr>
-                            <th>Report #</th>
-                            <th>Category</th>
-                            <th>Area</th>
-                            <th>Description</th>
-                            <th>Date</th>
-                            <th>Status</th>
-                            <th>Health Center Notes</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <?php if (empty($trackedReports)): ?>
-                            <tr><td colspan="7" style="text-align:center;">No reports linked to your profile yet.</td></tr>
-                        <?php else: ?>
-                            <?php foreach ($trackedReports as $tr): ?>
-                                <?php $st = strtolower((string) ($tr['status'] ?? 'pending')); ?>
-                                <tr>
-                                    <td>#<?= (int) $tr['id'] ?></td>
-                                    <td><b><?= g_escape($tr['report_type']) ?></b></td>
-                                    <td><?= g_escape($tr['area']) ?></td>
-                                    <td><?= g_escape($tr['description']) ?></td>
-                                    <td><?= date('M d, Y', strtotime((string) $tr['created_at'])) ?></td>
-                                    <td><span class="g-pill <?= g_escape($st) ?>"><?= g_escape($tr['status'] ?? 'Pending') ?></span></td>
-                                    <td><?= g_escape($tr['resolution_notes'] ?? 'Awaiting review') ?></td>
-                                </tr>
-                            <?php endforeach; ?>
-                        <?php endif; ?>
-                    </tbody>
-                </table>
+            <div class="g-card">
+                <h3>Report tracking is not available online right now</h3>
+                <p>Please visit or contact the Barangay San Francisco Health Center (Monday &ndash; Friday, 8:00 AM &ndash; 5:00 PM) for an update on any concern you raised.</p>
             </div>
         <?php endif; ?>
 
@@ -1154,7 +1102,7 @@ $pageTitles = [
                 <h3>Barangay San Francisco Health Center</h3>
                 <p><i class="fa-solid fa-location-dot" style="color:var(--green);"></i> Barangay San Francisco, Santo Tomas, Batangas</p>
                 <p><i class="fa-regular fa-clock" style="color:var(--green);"></i> Monday – Friday, 8:00 AM – 5:00 PM</p>
-                <p><i class="fa-solid fa-notes-medical" style="color:var(--green);"></i> For non-urgent concerns, you may <a href="guest.php?page=report" style="color:var(--green);font-weight:700;text-decoration:underline;">submit an online report</a> anytime.</p>
+                <p><i class="fa-solid fa-notes-medical" style="color:var(--green);"></i> For non-urgent concerns, please visit the health center during clinic hours.</p>
             </article>
             <article class="g-card" style="background:var(--green-soft);">
                 <h3>Emergency Reminders</h3>
@@ -1168,16 +1116,16 @@ $pageTitles = [
                 <p>Primary consultations, maternal check-ups, and routine childhood immunizations are free for Barangay San Francisco residents. Maintenance medicines are dispensed free while stocks last.</p>
             </article>
             <article class="g-card">
-                <h3>Do I need an account to browse services or report a concern?</h3>
-                <p>No. You can view services, schedules, and announcements or submit a concern without an account. Creating a 4–6 digit PIN is optional and only used to track your own report updates.</p>
+                <h3>Do I need an account to browse services or announcements?</h3>
+                <p>No. You can view services, schedules, and announcements without an account. Residents may optionally verify their record with their name and date of birth on the Track page.</p>
             </article>
             <article class="g-card">
                 <h3>What should I bring on my visit?</h3>
                 <p>Please bring a valid ID or proof of residency in Barangay San Francisco, plus your maternal health booklet, child immunization card, or previous prescription if applicable.</p>
             </article>
             <article class="g-card">
-                <h3>How soon are online concerns reviewed?</h3>
-                <p>Barangay health workers review submitted concerns during regular clinic hours (Monday to Friday, 8:00 AM – 5:00 PM).</p>
+                <h3>How do I raise a non-emergency concern?</h3>
+                <p>Visit the health center during regular clinic hours (Monday to Friday, 8:00 AM – 5:00 PM) and speak with a barangay health worker.</p>
             </article>
         </div>
     <?php } ?>

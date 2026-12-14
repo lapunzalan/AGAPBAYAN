@@ -1,70 +1,101 @@
 <?php
 declare(strict_types=1);
 
+/** Idle time (seconds) after which a staff session is ended. */
+const AGAP_SESSION_IDLE_TIMEOUT = 1800;
+
 if (session_status() === PHP_SESSION_NONE) {
     ini_set('session.use_strict_mode', '1');
     ini_set('session.cookie_httponly', '1');
     ini_set('session.cookie_samesite', 'Lax');
+    if (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') {
+        ini_set('session.cookie_secure', '1');
+    }
     session_start();
 }
 
 /* ==========================================
    1. POSTGRESQL ROLE-BASED CONNECTION
+   (least privilege + HA primary/standby; see database_credentials.php)
 ========================================== */
 
-function pg_db(string $role = 'guest'): PDO
+/** App role name -> PostgreSQL login role defined in 01_roles.sql. */
+const AGAP_PG_ROLE_MAP = [
+    'guest'         => 'agap_guest',
+    'auth'          => 'agap_auth',
+    'resident_auth' => 'agap_resident_auth',
+    'health_worker' => 'agap_health_worker',
+    'admin'         => 'agap_admin',
+];
+
+/** Loads the config OUTSIDE the web root (override with the AGAP_DB_CONFIG environment variable). */
+function pg_config(): array
+{
+    static $config = null;
+    if ($config !== null) {
+        return $config;
+    }
+
+    $credPath = getenv('AGAP_DB_CONFIG') ?: dirname(__DIR__, 4) . '/agapbayan-private/database_credentials.php';
+    
+    error_log('AGAP looking for: ' . $credPath);
+    
+    if (!is_file($credPath) || !is_readable($credPath)) {
+        throw new RuntimeException('Database configuration file is not available.');
+    }
+
+    $loaded = require $credPath;
+    error_log('AGAP_DEBUG credPath=' . $credPath . ' is_array=' . (is_array($loaded) ? '1' : '0') . ' has_connect=' . (isset($loaded['connect']) ? '1' : '0') . ' is_callable=' . (is_callable($loaded['connect'] ?? null) ? '1' : '0'));
+
+
+    if (!is_array($loaded) || !is_callable($loaded['connect'] ?? null)) {
+        throw new RuntimeException('Invalid database configuration file.');
+    }
+
+    return $config = $loaded;
+}
+
+/**
+ * Returns a PDO connection for one application role.
+ * $fresh = true discards a cached handle (use after a dropped connection / failover).
+ */
+function pg_db(string $role = 'guest', bool $fresh = false): PDO
 {
     static $connections = [];
 
-    $allowedRoles = ['guest', 'auth', 'health_worker', 'admin'];
-    if (!in_array($role, $allowedRoles, true)) {
+    if (!isset(AGAP_PG_ROLE_MAP[$role])) {
         throw new InvalidArgumentException('Invalid database role.');
     }
-
+    if ($fresh) {
+        unset($connections[$role]);
+    }
     if (isset($connections[$role])) {
         return $connections[$role];
     }
 
-    // Resolves to C:\xampp\agapbayan-private\database_credentials.php
-    $credPath = dirname(__DIR__, 3) . '/agapbayan-private/database_credentials.php';
-    if (!is_file($credPath)) {
-        throw new RuntimeException('Database configuration not found at: ' . $credPath);
-    }
-
-    $config = require $credPath;
-    if (!is_array($config)) {
-        throw new RuntimeException('Invalid database configuration file.');
-    }
-
-    $roleData = $config['roles'][$role] ?? $config['users'][$role] ?? $config[$role] ?? null;
-    $dbUser = is_array($roleData) ? ($roleData['user'] ?? $roleData['username'] ?? null) : ($config[$role . '_user'] ?? null);
-    $dbPass = is_array($roleData) ? ($roleData['password'] ?? $roleData['pass'] ?? null) : ($config[$role . '_password'] ?? $config[$role . '_pass'] ?? null);
-
-    if (empty($dbUser) || $dbPass === null) {
-        throw new RuntimeException('Missing credentials for role "' . $role . '" in database_credentials.php.');
-    }
-
-    $dsn = sprintf(
-        'pgsql:host=%s;port=%d;dbname=%s;options=--client_encoding=UTF8',
-        $config['host'] ?? '127.0.0.1',
-        (int) ($config['port'] ?? 5432),
-        $config['dbname'] ?? $config['database'] ?? 'agapbayan'
-    );
-
-    $pdo = new PDO($dsn, (string) $dbUser, (string) $dbPass, [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        PDO::ATTR_EMULATE_PREPARES => false,
-    ]);
-
-    $connections[$role] = $pdo;
-    return $pdo;
+    // 'connect' builds the multi-host DSN (primary,standby), enforces timeouts and retries.
+    return $connections[$role] = pg_config()['connect'](AGAP_PG_ROLE_MAP[$role]);
 }
 
-/**
- * Returns the PDO connection matching the logged-in staff role ('admin' or 'health_worker').
- */
-function staff_db(): PDO
+/** True for errors worth one reconnect: failover in progress, dropped link, standby, saturation. */
+function pg_is_transient(PDOException $e): bool
+{
+    $state = (string) $e->getCode();
+    if (str_starts_with($state, '08') || in_array($state, ['57P01', '57P02', '57P03', '25006', '53300'], true)) {
+        return true;
+    }
+    $msg = strtolower($e->getMessage());
+    foreach (['server closed the connection', 'no connection to the server', 'terminating connection',
+              'could not connect', 'read-only transaction'] as $needle) {
+        if (str_contains($msg, $needle)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Validates the staff session and returns its PostgreSQL role ('admin' or 'health_worker'). */
+function staff_role(): string
 {
     $user = current_user();
     if (!$user || ($user['auth_backend'] ?? '') !== 'postgresql') {
@@ -78,7 +109,41 @@ function staff_db(): PDO
         exit('Access denied.');
     }
 
-    return pg_db($role);
+    return $role;
+}
+
+/** Returns the PDO connection matching the logged-in staff role. */
+function staff_db(): PDO
+{
+    return pg_db(staff_role());
+}
+
+/**
+ * Runs $fn(PDO) as an application role. On a transient failure (failover, dropped
+ * connection) it reconnects once and retries. Intended for read-only/idempotent work.
+ */
+function pg_run(string $role, callable $fn): mixed
+{
+    $attempt = 0;
+
+    while (true) {
+        try {
+            return $fn(pg_db($role, $attempt > 0));
+        } catch (PDOException $e) {
+            if ($attempt === 0 && pg_is_transient($e)) {
+                $attempt++;
+                usleep(750000);   // let a promotion settle, then reconnect to the new primary
+                continue;
+            }
+            throw $e;
+        }
+    }
+}
+
+/** pg_run() as the logged-in staff role ('admin' or 'health_worker'). */
+function staff_run(callable $fn): mixed
+{
+    return pg_run(staff_role(), $fn);
 }
 
 /* ==========================================
@@ -116,6 +181,15 @@ function require_login(): void
         header('Location: login.php');
         exit;
     }
+
+    // Idle timeout: end stale staff sessions cleanly (login.php?logout=1 clears the cookie).
+    $now  = time();
+    $last = (int) ($_SESSION['last_activity'] ?? $now);
+    if ($now - $last > AGAP_SESSION_IDLE_TIMEOUT) {
+        header('Location: login.php?logout=1');
+        exit;
+    }
+    $_SESSION['last_activity'] = $now;
 }
 
 function require_admin(): void
@@ -127,98 +201,15 @@ function require_admin(): void
     }
 }
 
-function authenticate_pg_staff(string $email, string $password): ?array
-{
-    $pdo = pg_db('auth');
-
-    $stmt = $pdo->prepare('SELECT * FROM public.get_login_account(CAST(? AS VARCHAR))');
-    $stmt->execute([$email]);
-    $account = $stmt->fetch(PDO::FETCH_ASSOC);
-
-    if (!$account || empty($account['password_hash'])) {
-        return null;
-    }
-
-    if (!password_verify($password, (string) $account['password_hash'])) {
-        return null;
-    }
-
-    if (!in_array($account['role'] ?? '', ['admin', 'health_worker'], true)) {
-        return null;
-    }
-
-    return [
-        'id' => (int) $account['id'],
-        'name' => (string) $account['name'],
-        'email' => (string) $account['email'],
-        'role' => (string) $account['role'],
-        'profile_picture' => $account['profile_picture'] ?? null,
-        'auth_backend' => 'postgresql',
-    ];
-}
-
 /* ==========================================
-   3. INVENTORY EXPIRY ALERT CHECKER (PG)
+   3. LEGACY: INVENTORY EXPIRY ALERT CHECKER
+   The old version queried tables that no longer exist (inventory_batches,
+   notifications ...). Expiry status now comes from
+   agapbayan.fn_inventory_stock_check(); kept as a no-op so existing
+   callers do not fatally error.
 ========================================== */
 
 function check_inventory_expiry_alerts(PDO $pdo): void
 {
-    $sql = "
-        SELECT
-            b.id AS batch_id,
-            b.batch_number,
-            b.quantity,
-            b.expiry_date,
-            i.id AS inventory_id,
-            i.item_name,
-            (b.expiry_date - CURRENT_DATE) AS days_remaining
-        FROM inventory_batches b
-        JOIN inventory i ON i.id = b.inventory_id
-        WHERE b.quantity > 0
-          AND b.expiry_date IS NOT NULL
-          AND b.expiry_date <= (CURRENT_DATE + INTERVAL '15 days')
-    ";
-
-    $batches = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
-    if (empty($batches)) {
-        return;
-    }
-
-    $staffIds = $pdo->query("SELECT id FROM users WHERE role IN ('admin', 'health_worker')")
-                    ->fetchAll(PDO::FETCH_COLUMN);
-    if (empty($staffIds)) {
-        return;
-    }
-
-    $insertAlert = $pdo->prepare("
-        INSERT INTO inventory_expiry_alerts (batch_id, alert_type, alert_date)
-        VALUES (?, ?, CURRENT_DATE)
-        ON CONFLICT DO NOTHING
-    ");
-
-    $insertNotif = $pdo->prepare("
-        INSERT INTO notifications (user_id, type, title, message, link)
-        VALUES (?, ?, ?, ?, 'inventory.php')
-    ");
-
-    foreach ($batches as $b) {
-        $days = (int) $b['days_remaining'];
-        $alertType = $days < 0 ? 'expired' : ($days <= 7 ? 'expiring_7d' : 'expiring_15d');
-
-        $insertAlert->execute([(int) $b['batch_id'], $alertType]);
-        if ($insertAlert->rowCount() === 0) {
-            continue;
-        }
-
-        $title = $days < 0 ? 'Expired Inventory Batch' : 'Inventory Expiring Soon';
-        $statusText = $days < 0
-            ? 'expired on ' . date('M d, Y', strtotime($b['expiry_date']))
-            : "expires in {$days} day(s) (" . date('M d, Y', strtotime($b['expiry_date'])) . ')';
-
-        $message = "{$b['item_name']} (Batch {$b['batch_number']}, {$b['quantity']} units) {$statusText}.";
-
-        foreach ($staffIds as $uid) {
-            $insertNotif->execute([(int) $uid, $alertType, $title, $message]);
-        }
-    }
+    // Intentionally empty. See fn_inventory_stock_check() (expiry_status / days_to_expiry).
 }

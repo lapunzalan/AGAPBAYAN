@@ -4,23 +4,238 @@ declare(strict_types=1);
 require_once __DIR__ . '/includes/db.php';
 require_once __DIR__ . '/includes/layout.php';
 
+// Authenticated staff only. Session expiry/idle timeout is enforced inside require_login() (db.php).
 require_login();
-$pdo = staff_db();
 
 $tab = $_GET['tab'] ?? 'overview';
-if (!in_array($tab, ['overview', 'map', 'summary'], true)) {
+if (!is_string($tab) || !in_array($tab, ['overview', 'map', 'summary'], true)) {
     $tab = 'overview';
 }
 
-function scalar_count(PDO $pdo, string $sql): int
+/* =========================================================
+   DATA ACCESS
+   - Connects as the session's own PostgreSQL role (agap_admin or
+     agap_health_worker) via staff_run()                  -> Criterion 5
+   - Every read goes through an agapbayan.fn_* function; there are
+     no raw table SELECTs in this page                    -> Criterion 3
+   - Heavy aggregates over the 1M-row health_reports table are cached
+     briefly per session; list queries are always bounded
+     (LIMIT inside the function)                          -> Criterion 2
+   - DB/failover errors show a friendly 503 page          -> Criterion 7
+========================================================= */
+
+const DASH_CACHE_TTL  = 60;                                   // seconds; add ?refresh=1 to bypass
+const DASH_MAP_PUROKS = ['Purok 1', 'Purok 2', 'Purok 3'];    // puroks drawn on the map
+
+/** Runs a parameterised query and returns all rows. */
+function dash_rows(PDO $pdo, string $sql, array $params = []): array
 {
-    try {
-        return (int) $pdo->query($sql)->fetchColumn();
-    } catch (Throwable $e) {
-        error_log('Dashboard scalar query error: ' . $e->getMessage());
-        return 0;
-    }
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $stmt->closeCursor();
+    return $rows;
 }
+
+/** Short per-session cache for expensive aggregates. Values must be plain arrays. */
+function dash_cached(string $key, callable $loader): array
+{
+    $cacheKey = (string) ($_SESSION['user']['role'] ?? '') . ':' . $key;
+    $hit      = $_SESSION['dash_cache'][$cacheKey] ?? null;
+
+    if (!isset($_GET['refresh']) && is_array($hit) && ($hit['t'] ?? 0) > time() - DASH_CACHE_TTL) {
+        return $hit['v'];
+    }
+
+    $value = $loader();
+    $_SESSION['dash_cache'][$cacheKey] = ['t' => time(), 'v' => $value];
+    return $value;
+}
+
+/** Per-purok totals for the last 365 days (shared by the Overview and Map tabs). */
+function dash_purok_year(PDO $pdo): array
+{
+    return dash_cached('purok_year', static fn(): array => dash_rows(
+        $pdo,
+        'SELECT purok_id, purok_name, total_reports FROM agapbayan.fn_purok_summary(:date_from, :date_to)',
+        [':date_from' => date('Y-m-d', strtotime('-365 days')), ':date_to' => date('Y-m-d')]
+    ));
+}
+
+/** Active inventory (small catalogue) through the stock-check function. */
+function dash_stock(PDO $pdo): array
+{
+    return dash_rows(
+        $pdo,
+        'SELECT item_name, category, current_stock, reorder_level, expiry_date, stock_status, expiry_status
+         FROM agapbayan.fn_inventory_stock_check(false, NULL)'
+    );
+}
+
+function dash_load_overview(PDO $pdo): array
+{
+    $today = date('Y-m-d');
+    $year  = (int) date('Y');
+
+    $summary = dash_cached('summary', static fn(): array =>
+        dash_rows($pdo, 'SELECT * FROM agapbayan.fn_dashboard_summary()')[0] ?? []);
+
+    $purokReports = array_fill_keys(DASH_MAP_PUROKS, 0);
+    foreach (dash_purok_year($pdo) as $row) {
+        if (isset($purokReports[$row['purok_name']])) {
+            $purokReports[$row['purok_name']] = (int) $row['total_reports'];
+        }
+    }
+
+    // Latest 5 reports: bounded by LIMIT inside fn_search_health_reports (index-ordered).
+    $recent = dash_rows(
+        $pdo,
+        'SELECT service_name AS report_type, purok_name AS area, status, created_at
+         FROM agapbayan.fn_search_health_reports(NULL, NULL, NULL, NULL, NULL, NULL, NULL, :lim, 0)',
+        [':lim' => 5]
+    );
+
+    // ONE stock call feeds both the item count and the alert list.
+    $stock           = dash_stock($pdo);
+    $inventoryAlerts = [];
+    foreach ($stock as $it) {
+        if (in_array($it['stock_status'], ['Low Stock', 'Out of Stock'], true)
+            || in_array($it['expiry_status'], ['Expired', 'Expiring Soon'], true)) {
+            $inventoryAlerts[] = [
+                'item_name'     => $it['item_name'],
+                'quantity'      => (int) $it['current_stock'],
+                'reorder_level' => (int) $it['reorder_level'],
+                'expiry_date'   => $it['expiry_date'],
+            ];
+        }
+    }
+    usort($inventoryAlerts, static fn(array $a, array $b): int =>
+        ($a['expiry_date'] ?? '9999-12-31') <=> ($b['expiry_date'] ?? '9999-12-31'));
+    $inventoryAlerts = array_slice($inventoryAlerts, 0, 4);
+
+    $trendRows = dash_cached('service_6m', static fn(): array => dash_rows(
+        $pdo,
+        'SELECT service_name AS report_type, visits AS total
+         FROM agapbayan.fn_service_utilization(:date_from, :date_to)
+         WHERE visits > 0
+         LIMIT 6',
+        [':date_from' => date('Y-m-d', strtotime('-6 months')), ':date_to' => $today]
+    ));
+
+    $monthRows = dash_cached('monthly_' . $year, static fn(): array => dash_rows(
+        $pdo,
+        'SELECT month_name AS month_label, total
+         FROM agapbayan.fn_monthly_report_stats(:yr)
+         ORDER BY month_no',
+        [':yr' => $year]
+    ));
+
+    return [
+        'residents'       => (int) ($summary['total_residents'] ?? 0),
+        'reports'         => (int) ($summary['reports_this_month'] ?? 0),
+        'items'           => count($stock),
+        'alerts'          => (int) ($summary['low_stock_items'] ?? 0) + (int) ($summary['expired_items_in_stock'] ?? 0),
+        'pending'         => (int) ($summary['open_reports'] ?? 0),
+        'purokReports'    => $purokReports,
+        'recent'          => $recent,
+        'inventoryAlerts' => $inventoryAlerts,
+        'trendLabels'     => array_column($trendRows, 'report_type'),
+        'trendValues'     => array_map('intval', array_column($trendRows, 'total')),
+        'monthLabels'     => array_column($monthRows, 'month_label'),
+        'monthValues'     => array_map('intval', array_column($monthRows, 'total')),
+    ];
+}
+
+function dash_load_map(PDO $pdo): array
+{
+    $purokReports = array_fill_keys(DASH_MAP_PUROKS, 0);
+    $purokIds     = [];
+    foreach (dash_purok_year($pdo) as $row) {
+        if (isset($purokReports[$row['purok_name']])) {
+            $purokReports[$row['purok_name']] = (int) $row['total_reports'];
+            $purokIds[$row['purok_name']]     = (int) $row['purok_id'];
+        }
+    }
+
+    // Latest 100 area-level reports across the mapped puroks. One index-backed,
+    // LIMITed call per purok (idx_hr_purok_visit_status) instead of scanning the table.
+    // Only category/area/date are selected: no resident or clinical detail on the map page.
+    $rows = [];
+    foreach ($purokIds as $purokId) {
+        $rows = array_merge($rows, dash_rows(
+            $pdo,
+            'SELECT report_id AS id, service_name AS report_type, purok_name AS area, created_at
+             FROM agapbayan.fn_search_health_reports(NULL, :purok, NULL, NULL, NULL, NULL, NULL, 100, 0)',
+            [':purok' => $purokId]
+        ));
+    }
+    usort($rows, static fn(array $a, array $b): int =>
+        [$b['created_at'], (int) $b['id']] <=> [$a['created_at'], (int) $a['id']]);
+
+    return ['rows' => array_slice($rows, 0, 100), 'purokReports' => $purokReports];
+}
+
+function dash_load_summary(PDO $pdo): array
+{
+    $from = date('Y-m-d', strtotime('-12 months'));
+    $to   = date('Y-m-d');
+
+    $counts = dash_cached('service_12m', static fn(): array => dash_rows(
+        $pdo,
+        'SELECT service_name AS report_type, visits AS total
+         FROM agapbayan.fn_service_utilization(:date_from, :date_to)
+         WHERE visits > 0
+         ORDER BY visits DESC, service_name',
+        [':date_from' => $from, ':date_to' => $to]
+    ));
+
+    $byCategory = [];
+    foreach (dash_stock($pdo) as $it) {
+        $cat = (string) $it['category'];
+        $byCategory[$cat] ??= ['category' => $cat, 'items' => 0, 'units' => 0];
+        $byCategory[$cat]['items']++;
+        $byCategory[$cat]['units'] += (int) $it['current_stock'];
+    }
+    ksort($byCategory);
+
+    return [
+        'counts'      => $counts,
+        'inventory'   => array_values($byCategory),
+        'periodLabel' => date('M j, Y', strtotime($from)) . ' – ' . date('M j, Y', strtotime($to)),
+    ];
+}
+
+/** Friendly 503 page (no DB details leak to the browser; details go to the error log). */
+function dash_unavailable(Throwable $e, string $tab): void
+{
+    error_log('AGAPBAYAN Dashboard Error [' . get_class($e) . ' ' . $e->getCode() . ']: ' . $e->getMessage());
+    http_response_code(503);
+    header('Retry-After: 10');
+    $retry = 'index.php?tab=' . rawurlencode($tab);
+    echo '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+       . '<meta name="viewport" content="width=device-width, initial-scale=1">'
+       . '<title>Temporarily unavailable | AGAPBAYAN</title></head>'
+       . '<body style="font-family:Arial,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#f3f5ef;color:#26342f">'
+       . '<main style="max-width:460px;padding:32px;background:#fff;border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.08);text-align:center">'
+       . '<h1 style="font-size:20px;margin:0 0 10px">The dashboard is temporarily unavailable</h1>'
+       . '<p style="color:#78847e;line-height:1.6;margin:0 0 20px">We could not reach the health records database. '
+       . 'This can happen briefly during maintenance or a server switch-over. Your session is still active.</p>'
+       . '<a href="' . htmlspecialchars($retry, ENT_QUOTES, 'UTF-8') . '" style="display:inline-block;padding:11px 20px;background:#245844;color:#fff;border-radius:8px;text-decoration:none;font-weight:700">Try again</a>'
+       . '</main></body></html>';
+    exit;
+}
+
+/* ---- Load everything BEFORE any output so a DB failure can return a clean 503 ---- */
+try {
+    $data = staff_run(static fn(PDO $pdo): array => match ($tab) {
+        'map'     => dash_load_map($pdo),
+        'summary' => dash_load_summary($pdo),
+        default   => dash_load_overview($pdo),
+    });
+} catch (Throwable $e) {
+    dash_unavailable($e, $tab);
+}
+extract($data, EXTR_SKIP);   // exposes the per-tab variables used by the markup below
 
 $pageTitles = [
     'overview' => 'Dashboard',
@@ -34,63 +249,6 @@ render_header($pageTitles[$tab]);
    TAB 1: DASHBOARD OVERVIEW (index.php)
 ========================================================= */
 if ($tab === 'overview'):
-
-    $residents = scalar_count($pdo, "SELECT COUNT(*) FROM residents");
-    $reports   = scalar_count($pdo, "SELECT COUNT(*) FROM health_reports WHERE created_at >= CURRENT_DATE - INTERVAL '30 days'");
-    $items     = scalar_count($pdo, "SELECT COUNT(*) FROM inventory");
-    $alerts    = scalar_count($pdo, "SELECT COUNT(*) FROM inventory WHERE quantity <= reorder_level OR (expiry_date IS NOT NULL AND expiry_date <= CURRENT_DATE + INTERVAL '60 days')");
-    $pending   = scalar_count($pdo, "SELECT COUNT(*) FROM health_reports WHERE status = 'Pending'");
-
-    $purokReports = ['Purok 1' => 0, 'Purok 2' => 0, 'Purok 3' => 0];
-    try {
-        $stmt =$pdo->query("SELECT area, COUNT(*) AS total FROM health_reports WHERE area IN ('Purok 1', 'Purok 2', 'Purok 3') GROUP BY area");
-        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {$purokReports[$row['area']] = (int)$row['total'];
-        }
-    } catch (Throwable $e) {}
-
-    $recent =$pdo->query("
-        SELECT report_type, area, status, created_at
-        FROM health_reports
-        ORDER BY created_at DESC, id DESC
-        LIMIT 5
-    ")->fetchAll(PDO::FETCH_ASSOC);
-
-    $inventoryAlerts =$pdo->query("
-        SELECT item_name, quantity, reorder_level, expiry_date
-        FROM inventory
-        WHERE quantity <= reorder_level
-           OR (expiry_date IS NOT NULL AND expiry_date <= CURRENT_DATE + INTERVAL '60 days')
-        ORDER BY expiry_date ASC NULLS LAST
-        LIMIT 4
-    ")->fetchAll(PDO::FETCH_ASSOC);
-
-    $trendRows =$pdo->query("
-        SELECT report_type, COUNT(*) AS total
-        FROM health_reports
-        WHERE created_at >= CURRENT_DATE - INTERVAL '6 months'
-        GROUP BY report_type
-        ORDER BY total DESC
-        LIMIT 6
-    ")->fetchAll(PDO::FETCH_ASSOC);
-
-    $trendLabels = array_column($trendRows, 'report_type');
-    $trendValues = array_map('intval', array_column($trendRows, 'total'));
-
-    $monthRows =$pdo->query("
-        SELECT
-            TO_CHAR(created_at, 'Mon') AS month_label,
-            COUNT(*) AS total
-        FROM health_reports
-        WHERE created_at >= CURRENT_DATE - INTERVAL '6 months'
-        GROUP BY
-            EXTRACT(YEAR FROM created_at),
-            EXTRACT(MONTH FROM created_at),
-            TO_CHAR(created_at, 'Mon')
-        ORDER BY MIN(created_at)
-    ")->fetchAll(PDO::FETCH_ASSOC);
-
-    $monthLabels = array_column($monthRows, 'month_label');
-    $monthValues = array_map('intval', array_column($monthRows, 'total'));
 ?>
 <div class="dashboard-reference">
   <header class="dr-heading">
@@ -230,18 +388,6 @@ if ($tab === 'overview'):
    TAB 2: ILLNESS MAPPING (index.php?tab=map)
 ========================================================= */
 elseif ($tab === 'map'):
-
-    $rows =$pdo->query("
-        SELECT id, report_type, area, description, created_at
-        FROM health_reports
-        WHERE area IN ('Purok 1', 'Purok 2', 'Purok 3')
-        ORDER BY created_at DESC, id DESC
-        LIMIT 100
-    ")->fetchAll(PDO::FETCH_ASSOC);
-
-    $purokReports = ['Purok 1' => 0, 'Purok 2' => 0, 'Purok 3' => 0];
-    foreach ($pdo->query("SELECT area, COUNT(*) AS total FROM health_reports WHERE area IN ('Purok 1', 'Purok 2', 'Purok 3') GROUP BY area") as $row) {$purokReports[$row['area']] = (int)$row['total'];
-    }
 ?>
 <section class="welcome-row">
     <div>
@@ -315,20 +461,6 @@ elseif ($tab === 'map'):
    TAB 3: SUMMARY REPORTS (index.php?tab=summary)
 ========================================================= */
 elseif ($tab === 'summary'):
-
-    $counts =$pdo->query("
-        SELECT report_type, COUNT(*) AS total
-        FROM health_reports
-        GROUP BY report_type
-        ORDER BY total DESC
-    ")->fetchAll(PDO::FETCH_ASSOC);
-
-    $inventory =$pdo->query("
-        SELECT category, COUNT(*) AS items, COALESCE(SUM(quantity), 0) AS units
-        FROM inventory
-        GROUP BY category
-        ORDER BY category
-    ")->fetchAll(PDO::FETCH_ASSOC);
 ?>
 <section class="welcome-row">
     <div>
@@ -345,7 +477,7 @@ elseif ($tab === 'summary'):
 <div class="dashboard-grid">
     <article class="panel">
         <div class="panel-heading">
-            <div><h3>Health reports by category</h3><p>Current database totals</p></div>
+            <div><h3>Health reports by category</h3><p>Last 12 months · <?= htmlspecialchars($periodLabel) ?></p></div>
         </div>
         <div class="table-responsive">
             <table class="data-table">

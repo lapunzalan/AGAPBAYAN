@@ -16,7 +16,7 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
     $navItems = [
         ['label' => 'Dashboard', 'href' => 'index.php', 'icon' => 'fa-chart-line', 'active' => $currentScript === 'index.php' && ($currentTab === '' || $currentTab === 'overview')],
         ['label' => 'Community Reports', 'href' => 'health-reports.php', 'icon' => 'fa-notes-medical', 'active' => $currentScript === 'health-reports.php'],
-        ['label' => 'Illness Mapping', 'href' => 'index.php?tab=map', 'icon' => 'fa-map-location-dot', 'active' => $currentScript === 'index.php' && $currentTab === 'map'],
+       // ['label' => 'Illness Mapping', 'href' => 'index.php?tab=map', 'icon' => 'fa-map-location-dot', 'active' => $currentScript === 'index.php' && $currentTab === 'map'],
         ['label' => 'Inventory', 'href' => 'inventory.php', 'icon' => 'fa-boxes-stacked', 'active' => $currentScript === 'inventory.php'],
         ['label' => 'Health Services', 'href' => 'community.php?tab=services', 'icon' => 'fa-stethoscope', 'active' => $currentScript === 'community.php' && ($currentTab === '' || $currentTab === 'services')],
         ['label' => 'Announcements', 'href' => 'community.php?tab=announcements', 'icon' => 'fa-bullhorn', 'active' => $currentScript === 'community.php' && $currentTab === 'announcements'],
@@ -39,6 +39,7 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title><?= htmlspecialchars($pageTitle) ?> | AGAPBAYAN</title>
+    <link rel="icon" type="image/png" href="assets/images/san-francisco-logo.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
@@ -342,7 +343,7 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
 <div class="app-shell">
     <aside class="sidebar" id="sidebar">
         <div class="brand-box">
-            <span class="brand-logo"><i class="fa-solid fa-heart-pulse"></i></span>
+            <img src="assets/images/san-francisco-logo.png" alt="Barangay San Francisco logo" width="42" height="42" style="border-radius:50%;object-fit:cover;background:#fff;padding:2px;flex-shrink:0;">
             <div>
                 <strong>AGAPBAYAN</strong>
                 <small>BARANGAY SAN FRANCISCO</small>

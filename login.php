@@ -1,5 +1,4 @@
-<?php
-declare(strict_types=1);
+<?php declare(strict_types=1);
 
 require_once __DIR__ . '/includes/db.php';
 
@@ -310,6 +309,7 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#183c30">
     <title>Sign in | AGAPBAYAN</title>
+    <link rel="icon" type="image/png" href="assets/images/san-francisco-logo.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
@@ -446,7 +446,7 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
     <main class="login-shell">
         <section class="brand-panel" aria-label="About AGAPBAYAN">
             <a class="brand" href="login.php">
-                <span class="brand-mark"><i class="fa-solid fa-heart-pulse"></i></span>
+                <img src="assets/images/san-francisco-logo.png" alt="Barangay San Francisco logo" width="48" height="48" style="border-radius:50%;object-fit:cover;background:#fff;padding:2px;">
                 <span>
                     <span class="brand-name">AGAPBAYAN</span>
                     <span class="brand-caption">COMMUNITY HEALTH</span>
@@ -474,7 +474,7 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
 
         <section class="form-panel" aria-labelledby="loginTitle">
             <a class="mobile-brand" href="login.php">
-                <span class="brand-mark"><i class="fa-solid fa-heart-pulse"></i></span>
+                <img src="assets/images/san-francisco-logo.png" alt="Barangay San Francisco logo" width="48" height="48" style="border-radius:50%;object-fit:cover;background:#fff;padding:2px;">
                 <span>
                     <span class="brand-name">AGAPBAYAN</span>
                     <span class="brand-caption">COMMUNITY HEALTH</span>

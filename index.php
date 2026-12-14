@@ -8,7 +8,7 @@ require_once __DIR__ . '/includes/layout.php';
 require_login();
 
 $tab = $_GET['tab'] ?? 'overview';
-if (!is_string($tab) || !in_array($tab, ['overview', 'map', 'summary'], true)) {
+if (!is_string($tab) || !in_array($tab, ['overview', 'summary'], true)) {
     $tab = 'overview';
 }
 

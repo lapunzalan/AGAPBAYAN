@@ -36,17 +36,12 @@ function pg_config(): array
         return $config;
     }
 
-    $credPath = getenv('AGAP_DB_CONFIG') ?: dirname(__DIR__, 4) . '/agapbayan-private/database_credentials.php';
-    
-    error_log('AGAP looking for: ' . $credPath);
-    
+    $credPath = getenv('AGAP_DB_CONFIG') ?: dirname(__DIR__, 4) . '/agapbayan-private/database_credentials.php';    
     if (!is_file($credPath) || !is_readable($credPath)) {
         throw new RuntimeException('Database configuration file is not available.');
     }
 
     $loaded = require $credPath;
-    error_log('AGAP_DEBUG credPath=' . $credPath . ' is_array=' . (is_array($loaded) ? '1' : '0') . ' has_connect=' . (isset($loaded['connect']) ? '1' : '0') . ' is_callable=' . (is_callable($loaded['connect'] ?? null) ? '1' : '0'));
-
 
     if (!is_array($loaded) || !is_callable($loaded['connect'] ?? null)) {
         throw new RuntimeException('Invalid database configuration file.');

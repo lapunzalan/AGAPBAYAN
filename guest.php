@@ -4,10 +4,13 @@ declare(strict_types=1);
 require_once __DIR__ . '/includes/db.php';
 
 $page = $_GET['page'] ?? 'home';
-$allowedPages = ['home', 'services', 'schedule', 'announcements', 'report', 'track', 'health-info', 'faq', 'contact', 'support'];
+$allowedPages = ['home', 'services', 'announcements', 'report', 'track', 'faq', 'contact', 'support'];
 if (!is_string($page) || !in_array($page, $allowedPages, true)) {
     $page = 'home';
 }
+
+// Keeps the pop-up (embedded) view after form posts and redirects.
+$embedQuery = (($_GET['embedded'] ?? '') === '1') ? '&embedded=1' : '';
 
 function g_escape($value): string
 {
@@ -96,7 +99,8 @@ function g_valid_birth_date(string $value): ?string
 
 $flashSuccess = $_SESSION['guest_flash_success'] ?? '';
 $flashError   = $_SESSION['guest_flash_error'] ?? '';
-unset($_SESSION['guest_flash_success'], $_SESSION['guest_flash_error']);
+$flashWarning = $_SESSION['guest_flash_warning'] ?? '';
+unset($_SESSION['guest_flash_success'], $_SESSION['guest_flash_error'], $_SESSION['guest_flash_warning']);
 
 $residentAccount = $_SESSION['guest_resident'] ?? null;
 
@@ -110,7 +114,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if (!hash_equals($csrf, $token)) {
         $_SESSION['guest_flash_error'] = 'Your session expired. Please refresh and try again.';
-        header('Location: guest.php?page=' . urlencode($page));
+        header('Location: guest.php?page=' . urlencode($page) . $embedQuery);
         exit;
     }
 
@@ -153,7 +157,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $_SESSION['guest_flash_success'] = 'Your resident record was verified.';
                 } else {
                     $_SESSION['guest_lookup_fails'][] = $now;
-                    $_SESSION['guest_flash_error'] = 'We could not match those details to a resident record. Please check them or visit the health center.';
+                    $_SESSION['guest_flash_warning'] = 'No resident record was found for the details you entered. Please check your name and date of birth, or visit the health center.';
                 }
             } catch (Throwable $e) {
                 error_log('AGAPBAYAN Guest identity check error [' . get_class($e) . ' ' . $e->getCode() . ']: ' . $e->getMessage());
@@ -161,7 +165,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
-        header('Location: guest.php?page=track');
+        header('Location: guest.php?page=track' . $embedQuery);
         exit;
     }
 
@@ -169,12 +173,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'resident_logout') {
         unset($_SESSION['guest_resident']);
         $_SESSION['guest_flash_success'] = 'Signed out.';
-        header('Location: guest.php?page=track');
+        header('Location: guest.php?page=track' . $embedQuery);
         exit;
     }
 
     $_SESSION['guest_flash_error'] = 'Invalid request. Please try again.';
-    header('Location: guest.php?page=' . urlencode($page));
+    header('Location: guest.php?page=' . urlencode($page) . $embedQuery);
     exit;
 }
 
@@ -215,11 +219,9 @@ try {
 $pageTitles = [
     'home'          => 'Home',
     'services'      => 'Health Services',
-    'schedule'      => 'Health Schedule',
     'announcements' => 'Announcements',
     'report'        => 'Report a Concern',
     'track'         => 'Track Reports',
-    'health-info'   => 'Health Information',
     'faq'           => 'FAQs',
     'contact'       => 'Contact & Location',
     'support'       => 'Resident Support',
@@ -237,9 +239,9 @@ $pageTitles = [
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
-    <link rel="stylesheet" href="assets/css/guest.css">
+    <link rel="stylesheet" href="assets/css/style.css">
 </head>
-<body class="<?= $page === 'home' ? 'design-four-home' : '' ?><?= (($_GET['embedded'] ?? '') === '1' && in_array($page, ['services','schedule','announcements','health-info','faq','contact','support','report','track'], true)) ? ' portal-embedded' : '' ?>">
+<body class="guest-page <?= $page === 'home' ? 'design-four-home' : '' ?><?= (($_GET['embedded'] ?? '') === '1' && in_array($page, ['services','announcements','faq','contact','support','report','track'], true)) ? ' portal-embedded' : '' ?>">
 
 <div class="g-topbar">
     <div class="g-topbar-inner">
@@ -258,15 +260,7 @@ $pageTitles = [
             </span>
         </a>
 
-        <button type="button" class="g-menu-toggle" aria-controls="guestNav" aria-expanded="false" aria-label="Toggle navigation"><i class="fa-solid fa-bars" aria-hidden="true"></i></button>
         <div class="g-nav-right" id="guestNav">
-            <nav class="g-links" aria-label="Resident portal navigation">
-                <a href="guest.php?page=home" class="g-link <?= $page === 'home' ? 'active' : '' ?>">Home</a>
-                <a href="guest.php?page=services" class="g-link <?= in_array($page, ['services', 'schedule'], true) ? 'active' : '' ?>">Health Services</a>
-                <a href="guest.php?page=announcements" class="g-link <?= in_array($page, ['announcements', 'health-info'], true) ? 'active' : '' ?>">Announcements</a>
-                <a href="guest.php?page=support" class="g-link <?= in_array($page, ['support', 'faq', 'contact', 'report', 'track'], true) ? 'active' : '' ?>">Support</a>
-            </nav>
-
             <a href="login.php?staff=1" class="g-exit-btn" title="For barangay health staff only">
                 <i class="fa-solid fa-arrow-right-from-bracket"></i>
                 <span>Staff Login</span>
@@ -294,6 +288,13 @@ $pageTitles = [
         </div>
     <?php endif; ?>
 
+    <?php if ($flashWarning !== ''): ?>
+        <div class="g-alert g-alert-warning" role="alert">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            <span><?= g_escape($flashWarning) ?></span>
+        </div>
+    <?php endif; ?>
+
     <?php if ($dbUnavailable): ?>
         <div class="g-alert g-alert-error" role="alert">
             <i class="fa-solid fa-circle-exclamation"></i>
@@ -312,9 +313,6 @@ $pageTitles = [
                 <span class="g-eyebrow guest-eyebrow">YOUR BARANGAY · YOUR HEALTH</span>
                 <h1>Better health begins with a <span>connected community.</span></h1>
                 <p>Access local health services, schedules and community updates in one place.</p>
-                <a href="guest.php?page=services" class="g-btn g-btn-primary home-action">
-                    Explore Health Services <i class="fa-solid fa-arrow-right"></i>
-                </a>
             </div>
 
             <aside class="g-bulletin-card home-bulletin">
@@ -334,7 +332,7 @@ $pageTitles = [
                     </div>
                 <?php endif; ?>
 
-                <a href="guest.php?page=announcements" class="g-bulletin-link guest-view-all">
+                <a href="guest.php?page=announcements<?= $embedQuery ?>" class="g-bulletin-link guest-view-all">
                     View all announcements <i class="fa-solid fa-arrow-right"></i>
                 </a>
             </aside>
@@ -347,28 +345,28 @@ $pageTitles = [
         </div>
 
         <section class="g-grid-4 home-resource-grid">
-            <a href="guest.php?page=services" class="g-resource-card">
+            <a href="guest.php?page=services<?= $embedQuery ?>" class="g-resource-card">
                 <span class="g-icon-badge tool-icon"><i class="fa-solid fa-stethoscope"></i></span>
                 <h3>Health Services</h3>
-                <p>Services and schedules</p>
+                <p>Services offered by the health center</p>
                 <span class="g-explore-link resource-open">Explore <i class="fa-solid fa-arrow-right"></i></span>
             </a>
 
-            <a href="guest.php?page=announcements" class="g-resource-card">
+            <a href="guest.php?page=announcements<?= $embedQuery ?>" class="g-resource-card">
                 <span class="g-icon-badge tool-icon"><i class="fa-solid fa-bullhorn"></i></span>
                 <h3>Announcements</h3>
                 <p>Community updates and health information</p>
                 <span class="g-explore-link resource-open">Explore <i class="fa-solid fa-arrow-right"></i></span>
             </a>
 
-            <a href="guest.php?page=report" class="g-resource-card">
+            <a href="guest.php?page=report<?= $embedQuery ?>" class="g-resource-card">
                 <span class="g-icon-badge tool-icon"><i class="fa-solid fa-clipboard-list"></i></span>
                 <h3>Report a Concern</h3>
                 <p>How to reach the health center (online form coming soon)</p>
                 <span class="g-explore-link resource-open">Explore <i class="fa-solid fa-arrow-right"></i></span>
             </a>
 
-            <a href="guest.php?page=support" class="g-resource-card">
+            <a href="guest.php?page=support<?= $embedQuery ?>" class="g-resource-card">
                 <span class="g-icon-badge tool-icon"><i class="fa-solid fa-circle-question"></i></span>
                 <h3>Resident Support</h3>
                 <p>FAQs, contact and location</p>
@@ -382,11 +380,9 @@ $pageTitles = [
     ========================================================= */
     } elseif ($page === 'services') {
     ?>
-        <nav class="v2-tabs" aria-label="Resource sections"><a href="guest.php?page=services" class="active" aria-current="page">Available Services</a><a href="guest.php?page=schedule">Service Schedules</a></nav>
         <div class="g-section-head">
             <div>
                 <span class="g-eyebrow guest-eyebrow">PUBLIC DIRECTORY</span>
-                <h2>Health Services &amp; Schedules</h2>
                 <p>Browse primary care, maternal, immunization, and wellness services.</p>
             </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
@@ -437,51 +433,13 @@ $pageTitles = [
 
     <?php
     /* =========================================================
-       PAGE 3: WEEKLY HEALTH SCHEDULE
-    ========================================================= */
-    } elseif ($page === 'schedule') {
-    ?>
-        <nav class="v2-tabs" aria-label="Resource sections"><a href="guest.php?page=services">Available Services</a><a href="guest.php?page=schedule" class="active" aria-current="page">Service Schedules</a></nav>
-        <div class="g-section-head">
-            <div>
-                <span class="g-eyebrow guest-eyebrow">CLINIC TIMETABLE</span>
-                <h2>Weekly Health Center Schedule</h2>
-                <p>Regular consultation and program days at Barangay San Francisco Health Center.</p>
-            </div>
-            
-        </div>
-
-        <div class="g-table-wrap">
-            <table class="g-table table">
-                <thead>
-                    <tr>
-                        <th>Day</th>
-                        <th>Program / Service</th>
-                        <th>Hours</th>
-                        <th>Notes</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr><td><b>Monday</b></td><td>General Consultation &amp; Blood Pressure Monitoring</td><td>8:00 AM – 4:00 PM</td><td>Open to all residents</td></tr>
-                    <tr><td><b>Tuesday</b></td><td>Prenatal &amp; Maternal Care Check-up</td><td>8:00 AM – 3:00 PM</td><td>Bring maternal health booklet</td></tr>
-                    <tr><td><b>Wednesday</b></td><td>Child Immunization (EPI) &amp; Nutrition Weighing</td><td>8:00 AM – 12:00 PM</td><td>Bring baby book / immunization card</td></tr>
-                    <tr><td><b>Thursday</b></td><td>Senior Citizen &amp; Maintenance Medicine Follow-up</td><td>8:00 AM – 4:00 PM</td><td>Subject to medicine availability</td></tr>
-                    <tr><td><b>Friday</b></td><td>Family Planning, Dental &amp; Community Sanitation Desk</td><td>8:00 AM – 4:00 PM</td><td>Walk-in and scheduled visits</td></tr>
-                </tbody>
-            </table>
-        </div>
-
-    <?php
-    /* =========================================================
        PAGE 4: COMMUNITY ANNOUNCEMENTS & HEALTH INFO
     ========================================================= */
     } elseif ($page === 'announcements') {
     ?>
-        <nav class="v2-tabs" aria-label="Resource sections"><a href="guest.php?page=announcements" class="active" aria-current="page">Announcements</a><a href="guest.php?page=health-info">Health Information</a></nav>
         <div class="g-section-head">
             <div>
                 <span class="g-eyebrow guest-eyebrow">OFFICIAL BULLETINS</span>
-                <h2>Community Announcements</h2>
                 <p>Updates on medical missions, vaccination drives, and health advisories.</p>
             </div>
             
@@ -506,17 +464,16 @@ $pageTitles = [
     ========================================================= */
     } elseif ($page === 'report') {
     ?>
-        <nav class="v2-tabs" aria-label="Resource sections"><a href="guest.php?page=report" class="active" aria-current="page">Report a Concern</a><a href="guest.php?page=track">Track My Reports</a></nav>
+        <nav class="v2-tabs" aria-label="Resource sections"><a href="guest.php?page=report<?= $embedQuery ?>" class="active" aria-current="page">Report a Concern</a><a href="guest.php?page=track<?= $embedQuery ?>">Track My Reports</a></nav>
         <div class="g-section-head">
             <div>
                 <span class="g-eyebrow guest-eyebrow">RESIDENT REPORTING</span>
-                <h2>Report a Health or Environmental Concern</h2>
                 <p>Alert barangay health workers about symptoms, sanitation issues, or community health needs.</p>
             </div>
             
         </div>
 
-        <div class="v3-notice" role="status"><strong>Online reporting is not open yet.</strong> To report a concern today, please visit the health center or see <a href="guest.php?page=contact">Contact &amp; Location</a>. The form below is a preview only.</div>
+        <div class="v3-notice" role="status"><strong>Online reporting is not open yet.</strong> To report a concern today, please visit the health center or see <a href="guest.php?page=contact<?= $embedQuery ?>">Contact &amp; Location</a>. The form below is a preview only.</div>
         <section class="g-card v3-report">
           <div class="v3-heading"><i class="fa-solid fa-clipboard-list"></i><div><h3>Community Concern Details</h3><p>Preview of the required information.</p></div></div>
           <fieldset disabled><legend><i class="fa-solid fa-user-shield"></i> Reporter Information</legend>
@@ -528,7 +485,6 @@ $pageTitles = [
           <div class="v3-notice"><strong>Privacy Notice</strong><p>When reporting is enabled, authorized staff will review submitted concerns. Do not include other identifying information in the description.</p></div>
           <label class="v3-consent"><input type="checkbox" disabled> I understand and agree to submit this concern for staff review.</label>
           <button type="button" class="g-btn g-btn-primary" disabled>Submit Concern</button>
-          <a href="guest.php?page=contact" class="g-btn g-btn-secondary">Contact &amp; Location</a>
           <p>For medical emergencies, seek immediate medical care.</p>
         </section>
 
@@ -538,120 +494,59 @@ $pageTitles = [
     ========================================================= */
     } elseif ($page === 'track') {
     ?>
-        <nav class="v2-tabs" aria-label="Resource sections"><a href="guest.php?page=report">Report a Concern</a><a href="guest.php?page=track" class="active" aria-current="page">Track My Reports</a></nav>
-        <div class="g-section-head"><div><span class="g-eyebrow guest-eyebrow">REPORT STATUS</span><h2>Track My Reports</h2><p>Online report tracking is not available yet.</p></div></div>
+        <nav class="v2-tabs" aria-label="Resource sections"><a href="guest.php?page=report<?= $embedQuery ?>">Report a Concern</a><a href="guest.php?page=track<?= $embedQuery ?>" class="active" aria-current="page">Track My Reports</a></nav>
+        <div class="g-section-head"><div><span class="g-eyebrow guest-eyebrow">REPORT STATUS</span><p>Online report tracking is not available yet.</p></div></div>
         <div class="v3-notice"><i class="fa-solid fa-lock"></i> For your privacy, individual report status should only be disclosed after authorized staff verify your identity. Please visit the health center.</div>
-        <section class="g-card v3-report"><div class="v3-heading"><i class="fa-solid fa-user-lock"></i><div><h3>Report Status Verification</h3><p>Form preview only. Do not enter personal information.</p></div></div><fieldset disabled><div class="v3-fields"><label>Full Name<input placeholder="Enter your full name"></label><label>Birthday<input class="form-control" type="date"></label></div><button type="button" class="g-btn g-btn-primary" disabled>Continue to Verification</button></fieldset></section>
-        <details class="g-card"><summary>Existing resident registry lookup (not report tracking)</summary>
         <?php if (empty($residentAccount)): ?>
-            <div class="g-grid-2">
-                <div class="g-card">
-                    <h3>Verify Your Resident Record</h3>
-                    <form method="POST" action="guest.php?page=track" class="g-form">
-                        <input type="hidden" name="csrf_token" value="<?= g_escape($csrf) ?>">
-                        <input type="hidden" name="action" value="resident_lookup">
-
-                        <div class="g-field">
-                            <label for="trkLast">Last Name *</label>
-                            <input class="form-control" id="trkLast" type="text" name="last_name" maxlength="80" required placeholder="Dela Cruz" autocomplete="family-name">
-                        </div>
-                        <div class="g-field">
-                            <label for="trkFirst">First Name *</label>
-                            <input class="form-control" id="trkFirst" type="text" name="first_name" maxlength="80" required placeholder="Juan" autocomplete="given-name">
-                        </div>
-                        <div class="g-field">
-                            <label for="trkDob">Date of Birth *</label>
-                            <input id="trkDob" type="date" name="birth_date" min="1900-01-01" max="<?= date('Y-m-d') ?>" required autocomplete="bday">
-                        </div>
-                        <button type="submit" class="g-btn g-btn-primary">Verify Record</button>
-                    </form>
-                </div>
-
-                <div class="g-card" style="background:var(--green-soft);">
-                    <h3><i class="fa-solid fa-shield-heart"></i> Privacy</h3>
-                    <p>Your details are only matched against the barangay resident registry. No health records are shown on this public portal.</p>
-                    <p>For your records or follow-up on a concern, please visit the health center during clinic hours.</p>
-                </div>
-            </div>
+        <section class="g-card v3-report">
+            <div class="v3-heading"><i class="fa-solid fa-user-lock"></i><div><h3>Resident Verification</h3><p>Enter your details to check your resident record.</p></div></div>
+            <form method="POST" action="guest.php?page=track<?= $embedQuery ?>" class="g-form">
+                <input type="hidden" name="csrf_token" value="<?= g_escape($csrf) ?>">
+                <input type="hidden" name="action" value="resident_lookup">
+                <fieldset>
+                    <div class="v3-fields">
+                        <label for="trkLast">Last Name<input id="trkLast" type="text" name="last_name" maxlength="80" required placeholder="Dela Cruz" autocomplete="family-name"></label>
+                        <label for="trkFirst">First Name<input id="trkFirst" type="text" name="first_name" maxlength="80" required placeholder="Juan" autocomplete="given-name"></label>
+                    </div>
+                    <label for="trkDob">Birthday<input id="trkDob" type="date" name="birth_date" min="1900-01-01" max="<?= date('Y-m-d') ?>" required autocomplete="bday"></label>
+                </fieldset>
+                <button type="submit" class="g-btn g-btn-primary">Verify Record</button>
+            </form>
+        </section>
         <?php else: ?>
-            <div class="g-card" style="margin-bottom:20px;flex-direction:row;justify-content:space-between;align-items:center;flex-wrap:wrap;">
-                <div>
-                    <strong><?= g_escape($residentAccount['full_name']) ?></strong> · <span><?= g_escape($residentAccount['purok']) ?></span>
-                </div>
-                <div style="display:flex;gap:10px;">
-                    <form method="POST" action="guest.php?page=track" style="margin:0;">
-                        <input type="hidden" name="csrf_token" value="<?= g_escape($csrf) ?>">
-                        <input type="hidden" name="action" value="resident_logout">
-                        <button type="submit" class="g-btn g-btn-secondary">Sign Out</button>
-                    </form>
-                </div>
-            </div>
-
-            <div class="g-card">
-                <h3>Report tracking is not available online right now</h3>
-                <p>Please visit or contact the Barangay San Francisco Health Center (Monday &ndash; Friday, 8:00 AM &ndash; 5:00 PM) for an update on any concern you raised.</p>
-            </div>
+        <section class="g-card v3-report">
+            <div class="v3-heading"><i class="fa-solid fa-circle-check"></i><div><h3><?= g_escape($residentAccount['full_name']) ?></h3><p><?= g_escape($residentAccount['purok']) ?></p></div></div>
+            <p><strong>Report tracking is not available online right now.</strong> Please visit or contact the Barangay San Francisco Health Center (Monday &ndash; Friday, 8:00 AM &ndash; 5:00 PM) for an update on any concern you raised.</p>
+            <form method="POST" action="guest.php?page=track<?= $embedQuery ?>" style="margin:0;">
+                <input type="hidden" name="csrf_token" value="<?= g_escape($csrf) ?>">
+                <input type="hidden" name="action" value="resident_logout">
+                <button type="submit" class="g-btn g-btn-secondary">Sign Out</button>
+            </form>
+        </section>
         <?php endif; ?>
-
-        </details>
-    <?php
-    /* =========================================================
-       PAGE 7: HEALTH INFORMATION & PREVENTION TIPS
-    ========================================================= */
-    } elseif ($page === 'health-info') {
-    ?>
-        <nav class="v2-tabs" aria-label="Resource sections"><a href="guest.php?page=announcements">Announcements</a><a href="guest.php?page=health-info" class="active" aria-current="page">Health Information</a></nav>
-        <div class="g-section-head">
-            <div>
-                <span class="g-eyebrow guest-eyebrow">COMMUNITY EDUCATION</span>
-                <h2>Health Information &amp; Prevention</h2>
-                <p>Practical preventive health reminders for households in Barangay San Francisco.</p>
-            </div>
-            
-        </div>
-
-        <div class="g-grid-3">
-            <article class="g-card">
-                <span class="g-icon-badge tool-icon"><i class="fa-solid fa-mosquito"></i></span>
-                <h3>Dengue Prevention (4S)</h3>
-                <p>Search and destroy mosquito breeding sites weekly, use self-protection measures, seek early consultation for fever lasting 2+ days, and support fogging in hotspot areas.</p>
-            </article>
-            <article class="g-card">
-                <span class="g-icon-badge tool-icon"><i class="fa-solid fa-hands-bubbles"></i></span>
-                <h3>Hand Hygiene &amp; Safe Water</h3>
-                <p>Wash hands regularly with soap and clean water, keep drinking water containers covered, and boil water if supply clarity changes after heavy rain.</p>
-            </article>
-            <article class="g-card">
-                <span class="g-icon-badge tool-icon"><i class="fa-solid fa-syringe"></i></span>
-                <h3>Routine Immunization</h3>
-                <p>Keep infants and children up to date with free routine vaccines every Wednesday morning at the Barangay Health Center.</p>
-            </article>
-        </div>
-
     <?php
     /* =========================================================
        PAGE 8 & 9: RESIDENT SUPPORT (COMBINES FAQs, CONTACT & TRACKING)
     ========================================================= */
     } elseif (in_array($page, ['support', 'faq', 'contact'], true)) {
     ?>
-        <nav class="v2-tabs" aria-label="Support sections"><a href="guest.php?page=faq" <?= $page !== 'contact' ? 'class="active" aria-current="page"' : '' ?>>FAQs</a><a href="guest.php?page=contact" <?= $page === 'contact' ? 'class="active" aria-current="page"' : '' ?>>Contact &amp; Location</a></nav>
+        <nav class="v2-tabs" aria-label="Support sections"><a href="guest.php?page=faq<?= $embedQuery ?>" <?= $page !== 'contact' ? 'class="active" aria-current="page"' : '' ?>>FAQs</a><a href="guest.php?page=contact<?= $embedQuery ?>" <?= $page === 'contact' ? 'class="active" aria-current="page"' : '' ?>>Contact &amp; Location</a></nav>
         <div class="g-section-head">
             <div>
                 <span class="g-eyebrow guest-eyebrow">RESIDENT SUPPORT</span>
-                <h2>FAQs, Contact &amp; Location</h2>
-                <p>Get answers to common questions, find the health center, or track your submitted concerns.</p>
-            </div>
-            <div style="display:flex;gap:10px;flex-wrap:wrap;">
-                <a href="guest.php?page=report" class="g-btn g-btn-primary"><i class="fa-solid fa-clipboard-list"></i> Report a Concern</a>
-                <a href="guest.php?page=track" class="g-btn g-btn-secondary"><i class="fa-solid fa-magnifying-glass-location"></i> Track Reports</a>
+                
+                <p><?= $page === 'contact' ? 'Find the Barangay San Francisco Health Center, its office hours, and how to reach us.' : 'Get answers to common questions asked with the Barangay San Francisco Health Center.' ?></p>
             </div>
         </div>
 
         <?php if ($page === 'contact'): ?>
         <div class="g-grid-2" style="margin-bottom:24px;">
-            <details class="g-card v2-faq"><summary>Barangay San Francisco Health Center</summary><p><i class="fa-solid fa-location-dot" style="color:var(--green);"></i> Barangay San Francisco, Santo Tomas, Batangas</p>
+            <article class="g-card">
+                <h3>Barangay San Francisco Health Center</h3>
+                <p><i class="fa-solid fa-location-dot" style="color:var(--green);"></i> Barangay San Francisco, Santo Tomas, Batangas</p>
                 <p><i class="fa-regular fa-clock" style="color:var(--green);"></i> Monday – Friday, 8:00 AM – 5:00 PM</p>
-                <p><i class="fa-solid fa-notes-medical" style="color:var(--green);"></i> For non-urgent concerns, please visit the health center during clinic hours.</p></details>
+                <p><i class="fa-solid fa-notes-medical" style="color:var(--green);"></i> For non-urgent concerns, please visit the health center during clinic hours.</p>
+            </article>
             <article class="g-card" style="background:var(--green-soft);">
                 <h3>Emergency Reminders</h3>
                 <p>For urgent medical emergencies outside clinic hours, please proceed directly to the nearest hospital emergency department in Santo Tomas, Batangas or contact the City Disaster Risk Reduction and Management Office (CDRRMO).</p>
@@ -676,7 +571,80 @@ $pageTitles = [
     <small>Community Health Information and Resource Management System</small>
 </footer>
 
-<script src="assets/js/guest.js" defer></script>
+<script>
+(function () {
+    var embedded = new URLSearchParams(location.search).get('embedded') === '1';
+
+    // Inside the pop-up: keep in-page links (tabs, buttons) inside the pop-up.
+    if (embedded) {
+        document.querySelectorAll('a[href^="guest.php"]').forEach(function (a) {
+            var u = new URL(a.getAttribute('href'), location.href);
+            u.searchParams.set('embedded', '1');
+            a.setAttribute('href', u.pathname.split('/').pop() + u.search);
+        });
+        return;
+    }
+
+    // Home page: open each resource card in a modal.
+    var dialog = document.getElementById('guestResourceDialog');
+    var frame = document.getElementById('guestResourceFrame');
+    var title = document.getElementById('guestResourceTitle');
+    var close = document.getElementById('guestResourceClose');
+    if (!dialog || !frame || typeof dialog.showModal !== 'function') return;
+
+    document.querySelectorAll('.home-resource-grid a.g-resource-card').forEach(function (card) {
+        card.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            var u = new URL(card.getAttribute('href'), location.href);
+            u.searchParams.set('embedded', '1');
+            var h = card.querySelector('h3');
+            title.textContent = h ? h.textContent : 'Community resources';
+            frame.src = u.pathname.split('/').pop() + u.search;
+            dialog.showModal();
+        }, true);
+    });
+
+    function reset() { frame.src = 'about:blank'; }
+    if (close) close.addEventListener('click', function () { dialog.close(); });
+    dialog.addEventListener('click', function (e) { if (e.target === dialog) dialog.close(); });
+    dialog.addEventListener('close', reset);
+})();
+</script>
+<script>
+(function () {
+    var dialog = document.getElementById('guestResourceDialog');
+    var frame = document.getElementById('guestResourceFrame');
+    var title = document.getElementById('guestResourceTitle');
+    var closeBtn = document.getElementById('guestResourceClose');
+    if (!dialog || !frame || typeof dialog.showModal !== 'function') return;
+
+    var opener = null;
+
+    // Capture phase so this wins over any other click handler on the cards.
+    document.addEventListener('click', function (e) {
+        var card = e.target.closest('.home-resource-grid a.g-resource-card');
+        if (!card || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+
+        var heading = card.querySelector('h3');
+        title.textContent = heading ? heading.textContent.trim() : 'Community resources';
+        frame.title = title.textContent;
+        frame.src = card.getAttribute('href') + '&embedded=1';
+        opener = card;
+        dialog.showModal();
+    }, true);
+
+    function closeDialog() { if (dialog.open) dialog.close(); }
+    closeBtn.addEventListener('click', closeDialog);
+    dialog.addEventListener('click', function (e) { if (e.target === dialog) closeDialog(); });
+    dialog.addEventListener('close', function () {
+        frame.src = 'about:blank';
+        if (opener) opener.focus();
+    });
+})();
+</script>
 <script src="assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
 </body>
 </html>

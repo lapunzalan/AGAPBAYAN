@@ -53,7 +53,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 });
 
-
 document.addEventListener('DOMContentLoaded', () => {
     if (!window.Chart) return;
 
@@ -173,7 +172,6 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 });
 
-
 const purokBoundaries = {
     'Purok 1': [
         [14.038016, 121.190532], [14.03735, 121.188366],
@@ -206,11 +204,16 @@ const purokBoundaries = {
     ]
 };
 
-const purokColors = {
-    'Purok 1': '#3498db',
-    'Purok 2': '#2ecc71',
-    'Purok 3': '#f39c12'
-};
+function getRiskStyle(total, maxTotal) {
+    const ratio = maxTotal > 0 ? total / maxTotal : 0;
+    if (ratio >= 0.67) {
+        return { level: 'High Risk', color: '#c0392b', fillOpacity: 0.45 };
+    }
+    if (ratio >= 0.34) {
+        return { level: 'Moderate Risk', color: '#d97706', fillOpacity: 0.35 };
+    }
+    return { level: 'Low Risk', color: '#0f766e', fillOpacity: 0.25 };
+}
 
 function addPurokMap(id) {
     const container = document.getElementById(id);
@@ -223,31 +226,64 @@ function addPurokMap(id) {
     }).addTo(map);
 
     const reports = window.purokData || {};
+    const allPuroks = Array.from(new Set([
+        ...Object.keys(purokBoundaries),
+        ...Object.keys(reports)
+    ]));
+    const maxTotal = Math.max(
+        0,
+        ...allPuroks.map(purok => Number(reports[purok] || 0))
+    );
+
     const layers = [];
 
-    Object.entries(purokBoundaries).forEach(([purok, points]) => {
-        const color = purokColors[purok];
+    allPuroks.forEach((purok, idx) => {
         const total = Number(reports[purok] || 0);
-        const polygon = L.polygon(points, {
-            color,
-            fillColor: color,
-            fillOpacity: 0.30,
-            weight: 3
-        }).addTo(map);
+        const risk = getRiskStyle(total, maxTotal);
+        const points = purokBoundaries[purok];
 
-        polygon.bindPopup(`
-            <div style="min-width:150px">
-                <strong style="color:${color};font-size:15px">${purok}</strong>
-                <br><span>Community Reports: <strong>${total}</strong></span>
-            </div>
-        `);
-        polygon.bindTooltip(purok, {
-            permanent: true,
-            direction: 'center',
-            className: 'purok-label',
-            interactive: false
-        });
-        layers.push(polygon);
+        if (Array.isArray(points) && points.length >= 3) {
+            const polygon = L.polygon(points, {
+                color: risk.color,
+                fillColor: risk.color,
+                fillOpacity: risk.fillOpacity,
+                weight: 3
+            }).addTo(map);
+
+            polygon.bindPopup(`
+                <div style="min-width:165px">
+                    <strong style="color:${risk.color};font-size:15px">${window.escapeHtml(purok)}</strong>
+                    <br><span>Risk Level: <strong>${window.escapeHtml(risk.level)}</strong></span>
+                    <br><span>Community Reports: <strong>${total.toLocaleString()}</strong></span>
+                </div>
+            `);
+            polygon.bindTooltip(purok, {
+                permanent: true,
+                direction: 'center',
+                className: 'purok-label',
+                interactive: false
+            });
+            layers.push(polygon);
+        } else {
+            const fallbackLatLng = [14.041 + (idx * 0.002), 121.189];
+            const marker = L.circleMarker(fallbackLatLng, {
+                radius: 10,
+                color: risk.color,
+                fillColor: risk.color,
+                fillOpacity: 0.65,
+                weight: 2
+            }).addTo(map);
+
+            marker.bindPopup(`
+                <div style="min-width:165px">
+                    <strong style="color:${risk.color};font-size:15px">${window.escapeHtml(purok)}</strong>
+                    <br><span>Risk Level: <strong>${window.escapeHtml(risk.level)}</strong></span>
+                    <br><span>Community Reports: <strong>${total.toLocaleString()}</strong></span>
+                </div>
+            `);
+            marker.bindTooltip(purok, { permanent: true, direction: 'top' });
+            layers.push(marker);
+        }
     });
 
     const group = L.featureGroup(layers);

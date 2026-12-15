@@ -337,23 +337,7 @@ if ($tab === 'overview'):
       <article class="panel dr-mini-panel"><div class="dr-mini-head"><span>Inventory alerts</span><i class="fa-solid fa-capsules"></i></div><strong><?= number_format($alerts) ?></strong><p>Items needing attention</p><a href="inventory.php">Manage stock <i class="fa-solid fa-arrow-right"></i></a></article>
     </section>
 
-    <article class="panel dr-map-panel">
-      <div class="panel-heading">
-        <div><h3>Community risk map</h3><p>Report locations · Barangay San Francisco</p></div>
-        <a class="text-link" href="index.php?tab=map">Open map <i class="fa-solid fa-arrow-right"></i></a>
-      </div>
-      <div id="dashboardMap" class="map-box dr-map-box"></div>
-      <script>window.purokData = <?= json_encode($purokReports, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;</script>
-      <div class="map-foot">
-        <?php foreach ($purokReports as $purok =>$total): ?>
-          <span>
-            <i class="map-dot" style="background: <?= ['Purok 1' => '#3498db', 'Purok 2' => '#2ecc71', 'Purok 3' => '#f39c12'][$purok] ?>"></i>
-            <?= htmlspecialchars($purok) ?>: <?= number_format($total) ?> reports
-          </span>
-        <?php endforeach; ?>
-        <span class="map-note">Based on recorded reports</span>
-      </div>
-    </article>
+
 
     <section class="dr-lower-grid">
       <article class="panel dr-recent-panel">

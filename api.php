@@ -891,10 +891,24 @@ try {
     if ($method === 'POST') {
         $raw = (string) file_get_contents('php://input', false, null, 0, 1048577);
         if (strlen($raw) > 1048576) api_fail(413, 'payload_too_large', 'Request body is too large.');
-        $body = $raw === '' ? [] : json_decode($raw, true);
-        if ($raw !== '' && !is_array($body)) api_fail(400, 'invalid_json', 'The request body is not valid JSON.');
-        $in = ($raw === '' ? $_POST : $body) + $_GET;
-    }
+
+        $contentType = strtolower((string) ($_SERVER['CONTENT_TYPE'] ?? ''));
+        $isJson = str_contains($contentType, 'application/json') || str_contains($contentType, '+json');
+
+        if ($raw === '') {
+            $body = $_POST;
+        } elseif ($isJson) {
+            $body = json_decode($raw, true);
+            if (!is_array($body)) {
+                api_fail(400, 'invalid_json', 'The request body is not valid JSON.');
+            }
+        } else {
+            parse_str($raw, $parsed);
+            $body = !empty($_POST) ? $_POST : (is_array($parsed) ? $parsed : []);
+        }
+
+        $in = $body + $_GET;
+    }           
 
     // Operation (with legacy notification-bell compatibility).
     $op = isset($in['op']) && is_string($in['op']) ? $in['op'] : '';

@@ -87,14 +87,6 @@ function dash_load_overview(PDO $pdo): array
         }
     }
 
-    // Latest 5 reports: bounded by LIMIT inside fn_search_health_reports (index-ordered).
-    $recent = dash_rows(
-        $pdo,
-        'SELECT service_name AS report_type, purok_name AS area, status, created_at
-         FROM agapbayan.fn_search_health_reports(NULL, NULL, NULL, NULL, NULL, NULL, NULL, :lim, 0)',
-        [':lim' => 5]
-    );
-
     // ONE stock call feeds both the item count and the alert list.
     $stock           = dash_stock($pdo);
     $inventoryAlerts = [];
@@ -137,7 +129,6 @@ function dash_load_overview(PDO $pdo): array
         'alerts'          => (int) ($summary['low_stock_items'] ?? 0) + (int) ($summary['expired_items_in_stock'] ?? 0),
         'pending'         => (int) ($summary['open_reports'] ?? 0),
         'purokReports'    => $purokReports,
-        'recent'          => $recent,
         'inventoryAlerts' => $inventoryAlerts,
         'trendLabels'     => array_column($trendRows, 'report_type'),
         'trendValues'     => array_map('intval', array_column($trendRows, 'total')),
@@ -260,56 +251,16 @@ if ($tab === 'overview'):
     <a class="btn btn-primary dr-add" href="health-reports.php"><i class="fa-solid fa-plus"></i> Add health report</a>
   </header>
 
-  <section class="dr-overview-grid">
-    <div class="dr-stat-grid">
-      <article class="dr-stat-card dr-green">
-        <div class="dr-stat-top"><span class="dr-icon"><i class="fa-solid fa-users"></i></span><span class="dr-tag">Registry</span></div>
-        <strong><?= number_format($residents) ?></strong>
-        <b>Registered residents</b>
-        <small>Records in the resident registry</small>
-        <div class="dr-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-      </article>
-      <article class="dr-stat-card dr-red">
-        <div class="dr-stat-top"><span class="dr-icon"><i class="fa-solid fa-notes-medical"></i></span><span class="dr-tag">Last 30 days</span></div>
-        <strong><?= number_format($reports) ?></strong>
-        <b>Health reports</b>
-        <small><?= number_format($pending) ?> awaiting review</small>
-        <div class="dr-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-      </article>
-      <article class="dr-stat-card dr-blue">
-        <div class="dr-stat-top"><span class="dr-icon"><i class="fa-solid fa-boxes-stacked"></i></span><span class="dr-tag">Catalog</span></div>
-        <strong><?= number_format($items) ?></strong>
-        <b>Inventory items</b>
-        <small>Medicines, vaccines &amp; supplies</small>
-        <div class="dr-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-      </article>
-      <article class="dr-stat-card dr-amber">
-        <div class="dr-stat-top"><span class="dr-icon"><i class="fa-solid fa-triangle-exclamation"></i></span><span class="dr-tag">Needs attention</span></div>
-        <strong><?= number_format($alerts) ?></strong>
-        <b>Inventory alerts</b>
-        <small>Low stock or approaching expiry</small>
-        <div class="dr-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-      </article>
-    </div>
-
-    <article class="panel dr-surveillance">
-      <div class="panel-heading">
-        <div><h3>Disease surveillance</h3><p>Monthly community health reports</p></div>
-        <div class="dr-chart-key"><span><i class="dr-key-red"></i>Report volume</span><span><i class="dr-key-blue"></i>Monthly trend</span></div>
-      </div>
-      <div class="chart-wrap dr-big-chart"><canvas id="trendChart"></canvas></div>
-      <script>window.trendData={labels:<?= json_encode($monthLabels) ?>,values:<?= json_encode($monthValues) ?>};</script>
-      <div class="dr-chart-foot">
-        <span>Based on recorded health reports</span>
-        <a href="index.php?tab=summary">View summary <i class="fa-solid fa-arrow-right"></i></a>
-      </div>
-    </article>
-  </section>
-
   <style>
+  .dashboard-reference .dr-surveillance .panel-heading {display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:14px;}
+  .dashboard-reference .dr-surveillance .dr-chart-key {display:flex;align-items:center;gap:18px;flex-wrap:wrap;font-size:12px;color:#4f6158;}
+  .dashboard-reference .dr-surveillance .dr-chart-key > span {display:inline-flex;align-items:center;gap:7px;white-space:nowrap;}
+  .dashboard-reference .dr-surveillance .dr-chart-foot {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid #eef2ef;}
+  .dashboard-reference .dr-surveillance .dr-summary-btn {display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:8px;background:#1d4d3b;color:#fff;font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap;transition:background .15s ease;}
+  .dashboard-reference .dr-surveillance .dr-summary-btn:hover {background:#163b2d;color:#fff;}
   .dashboard-reference .dr-main-grid.dr-spacious {grid-template-columns:minmax(0,1fr);gap:18px;}
   .dashboard-reference .dr-spacious .dr-insight-cards {gap:14px;}
-  .dashboard-reference .dr-spacious .dr-lower-grid {grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:18px;align-items:stretch;}
+  .dashboard-reference .dr-spacious .dr-lower-grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:stretch;}
   .dashboard-reference .dr-spacious .panel {padding:20px;min-width:0;}
   .dashboard-reference .dr-spacious .dr-map-panel .dr-map-box {height:400px;min-height:400px;flex:none;}
   .dashboard-reference .dr-spacious .map-foot {flex-wrap:wrap;gap:10px 18px;}
@@ -322,48 +273,88 @@ if ($tab === 'overview'):
   .dashboard-reference .dr-spacious .dr-watch-row > div {flex:1;min-width:100px;overflow-wrap:anywhere;}
   .dashboard-reference .dr-spacious .dr-watch-row b,.dashboard-reference .dr-spacious .dr-watch-row small,.dashboard-reference .dr-spacious .dr-watch-row em {font-size:11px;}
   .dashboard-reference .dr-spacious .dr-watch-row em {margin-left:auto;white-space:nowrap;}
-  .dashboard-reference .dr-spacious .dr-category-area {margin:0;padding:0;border:0;}
-  .dashboard-reference .dr-spacious .dr-donut-line {display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:24px;align-items:center;}
-  .dashboard-reference .dr-spacious .dr-donut {position:relative;width:100%;height:180px;}
+  .dashboard-reference .dr-spacious .dr-category-area {margin:0;padding:0;border:0;height:100%;display:flex;flex-direction:column;justify-content:space-between;gap:14px;}
+  .dashboard-reference .dr-spacious .dr-category-title {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}
+  .dashboard-reference .dr-spacious .dr-donut-line {display:grid;grid-template-columns:minmax(0,180px) minmax(0,1fr);gap:18px;align-items:center;}
+  .dashboard-reference .dr-spacious .dr-donut {position:relative;width:100%;height:170px;}
   .dashboard-reference .dr-spacious .legend-list {min-width:0;overflow-wrap:anywhere;}
   @media(max-width:1100px){.dashboard-reference .dr-spacious .dr-lower-grid{grid-template-columns:minmax(0,1fr);}}
   @media(max-width:600px){.dashboard-reference .dr-spacious .dr-donut-line{grid-template-columns:minmax(0,1fr);}.dashboard-reference .dr-spacious .dr-map-panel .dr-map-box{height:300px;min-height:300px;}.dashboard-reference .dr-spacious .panel{padding:14px;}.dashboard-reference .dr-spacious .map-note{margin-left:0;}}
   </style>
 
+  <section class="dr-overview-grid">
+    <div class="dr-stat-grid">
+      <article class="dr-stat-card dr-green card">
+        <div class="dr-stat-top"><span class="dr-icon"><i class="fa-solid fa-users"></i></span><span class="dr-tag">Registry</span></div>
+        <strong><?= number_format($residents) ?></strong>
+        <b>Registered residents</b>
+        <small>Records in the resident registry</small>
+        <div class="dr-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </article>
+      <article class="dr-stat-card dr-red card">
+        <div class="dr-stat-top"><span class="dr-icon"><i class="fa-solid fa-notes-medical"></i></span><span class="dr-tag">Last 30 days</span></div>
+        <strong><?= number_format($reports) ?></strong>
+        <b>Health reports</b>
+        <small><?= number_format($pending) ?> awaiting review</small>
+        <div class="dr-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </article>
+      <article class="dr-stat-card dr-blue card">
+        <div class="dr-stat-top"><span class="dr-icon"><i class="fa-solid fa-boxes-stacked"></i></span><span class="dr-tag">Catalog</span></div>
+        <strong><?= number_format($items) ?></strong>
+        <b>Inventory items</b>
+        <small>Medicines, vaccines &amp; supplies</small>
+        <div class="dr-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </article>
+      <article class="dr-stat-card dr-amber card">
+        <div class="dr-stat-top"><span class="dr-icon"><i class="fa-solid fa-triangle-exclamation"></i></span><span class="dr-tag">Needs attention</span></div>
+        <strong><?= number_format($alerts) ?></strong>
+        <b>Inventory alerts</b>
+        <small>Low stock or approaching expiry</small>
+        <div class="dr-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </article>
+    </div>
+
+    <article class="panel dr-surveillance card">
+      <div class="panel-heading">
+        <div><h3>Disease surveillance</h3><p>Monthly community health reports</p></div>
+        <div class="dr-chart-key">
+          <span><i class="dr-key-red"></i>Report volume</span>
+          <span><i class="dr-key-blue"></i>Monthly trend</span>
+        </div>
+      </div>
+      <div class="chart-wrap dr-big-chart"><canvas id="trendChart"></canvas></div>
+      <script>window.trendData={labels:<?= json_encode($monthLabels) ?>,values:<?= json_encode($monthValues) ?>};</script>
+      <div class="dr-chart-foot">
+        <span>Based on recorded health reports</span>
+        <a class="dr-summary-btn" href="index.php?tab=summary">View summary <i class="fa-solid fa-arrow-right"></i></a>
+      </div>
+    </article>
+  </section>
+
   <section class="dr-main-grid dr-spacious">
     <section class="dr-insight-cards">
-      <article class="panel dr-mini-panel"><div class="dr-mini-head"><span>Report categories</span><i class="fa-solid fa-chart-pie"></i></div><strong><?= count($trendLabels) ?></strong><p>Most frequently recorded concerns</p><a href="health-reports.php">View reports <i class="fa-solid fa-arrow-right"></i></a></article>
-      <article class="panel dr-mini-panel"><div class="dr-mini-head"><span>Pending reviews</span><i class="fa-regular fa-clock"></i></div><strong><?= number_format($pending) ?></strong><p>Reports awaiting review</p><a href="health-reports.php">Review reports <i class="fa-solid fa-arrow-right"></i></a></article>
-      <article class="panel dr-mini-panel"><div class="dr-mini-head"><span>Inventory alerts</span><i class="fa-solid fa-capsules"></i></div><strong><?= number_format($alerts) ?></strong><p>Items needing attention</p><a href="inventory.php">Manage stock <i class="fa-solid fa-arrow-right"></i></a></article>
+      <article class="panel dr-mini-panel card"><div class="dr-mini-head"><span>Report categories</span><i class="fa-solid fa-chart-pie"></i></div><strong><?= count($trendLabels) ?></strong><p>Most frequently recorded concerns</p><a href="health-reports.php">View reports <i class="fa-solid fa-arrow-right"></i></a></article>
+      <article class="panel dr-mini-panel card"><div class="dr-mini-head"><span>Pending reviews</span><i class="fa-regular fa-clock"></i></div><strong><?= number_format($pending) ?></strong><p>Reports awaiting review</p><a href="health-reports.php">Review reports <i class="fa-solid fa-arrow-right"></i></a></article>
+      <article class="panel dr-mini-panel card"><div class="dr-mini-head"><span>Inventory alerts</span><i class="fa-solid fa-capsules"></i></div><strong><?= number_format($alerts) ?></strong><p>Items needing attention</p><a href="inventory.php">Manage stock <i class="fa-solid fa-arrow-right"></i></a></article>
     </section>
 
-
-
     <section class="dr-lower-grid">
-      <article class="panel dr-recent-panel">
-        <div class="panel-heading"><div><h3>Recent community reports</h3><p>Latest submissions for review</p></div><a class="text-link" href="health-reports.php">See all</a></div>
-        <div class="table-responsive"><table class="data-table dr-data-table"><thead><tr><th>Report</th><th>Area</th><th>Date</th><th>Status</th></tr></thead><tbody>
-        <?php if (!$recent): ?><tr><td colspan="4" class="empty-state">No reports recorded yet.</td></tr><?php endif; ?>
-        <?php foreach ($recent as $r): ?><tr><td><b><?= htmlspecialchars($r['report_type']) ?></b></td><td><?= htmlspecialchars($r['area'] ?: 'Not specified') ?></td><td><?= date('M d, Y', strtotime($r['created_at'])) ?></td><td><span class="status <?= strtolower(htmlspecialchars($r['status'])) ?>"><?= htmlspecialchars($r['status']) ?></span></td></tr><?php endforeach; ?>
-        </tbody></table></div>
-      </article>
-
-      <article class="panel dr-watch-panel">
+      <article class="panel dr-watch-panel card">
         <div class="panel-heading"><div><h3>Inventory watchlist</h3><p>Stock and expiry reminders</p></div><a class="text-link" href="inventory.php">Manage</a></div>
         <div class="dr-watch-list">
         <?php if (!$inventoryAlerts): ?><div class="empty-state">No items need attention.</div><?php endif; ?>
         <?php foreach ($inventoryAlerts as $it): ?><?php $low = $it['quantity'] <=$it['reorder_level']; ?><div class="dr-watch-row"><span class="dr-watch-icon <?= $low ? 'low' : 'expiry' ?>"><i class="fa-solid fa-capsules"></i></span><div><b><?= htmlspecialchars($it['item_name']) ?></b><small><?= (int)$it['quantity'] ?> in stock · Expires <?= $it['expiry_date'] ? date('M Y', strtotime($it['expiry_date'])) : 'Not set' ?></small></div><em><?=$low ? 'Low stock' : 'Check expiry' ?></em></div><?php endforeach; ?>
         </div>
       </article>
-    </section>
 
-    <article class="panel dr-category-panel">
-      <div class="dr-category-area">
-        <div class="dr-category-title"><b>Report category distribution</b><span>Last 6 months</span></div>
-        <div class="dr-donut-line"><div class="dr-donut"><canvas id="categoryChart"></canvas></div><div class="legend-list" id="categoryLegend"></div></div>
-      </div>
-      <script>window.categoryData={labels:<?= json_encode($trendLabels) ?>,values:<?= json_encode($trendValues) ?>};</script>
-    </article>
+      <article class="panel dr-category-panel card">
+        <div class="dr-category-area">
+          <div class="dr-category-title"><b>Report category distribution</b><span>Last 6 months</span></div>
+          <div class="dr-donut-line"><div class="dr-donut"><canvas id="categoryChart"></canvas></div><div class="legend-list" id="categoryLegend"></div></div>
+        </div>
+        <script>window.categoryData={labels:<?= json_encode($trendLabels) ?>,values:<?= json_encode($trendValues) ?>};</script>
+      </article>
+    </section>
   </section>
 </div>
 
@@ -390,7 +381,7 @@ elseif ($tab === 'map'):
     </div>
 </div>
 
-<div class="panel">
+<div class="panel card">
     <div class="panel-heading">
         <div>
             <h3>Community health map</h3>
@@ -409,7 +400,7 @@ elseif ($tab === 'map'):
     </div>
 </div>
 
-<div class="panel">
+<div class="panel card">
     <div class="panel-heading">
         <div>
             <h3>Recent mapped reports</h3>
@@ -418,7 +409,7 @@ elseif ($tab === 'map'):
     </div>
 
     <div class="table-responsive">
-        <table class="data-table">
+        <table class="data-table table">
             <thead>
                 <tr>
                     <th>Category</th>
@@ -459,12 +450,12 @@ elseif ($tab === 'summary'):
 </section>
 
 <div class="dashboard-grid">
-    <article class="panel">
+    <article class="panel card">
         <div class="panel-heading">
             <div><h3>Health reports by category</h3><p>Last 12 months · <?= htmlspecialchars($periodLabel) ?></p></div>
         </div>
         <div class="table-responsive">
-            <table class="data-table">
+            <table class="data-table table">
                 <thead><tr><th>Category</th><th>Total reports</th></tr></thead>
                 <tbody>
                     <?php if (!$counts): ?><tr><td colspan="2">No health reports recorded yet.</td></tr><?php endif; ?>
@@ -479,12 +470,12 @@ elseif ($tab === 'summary'):
         </div>
     </article>
 
-    <article class="panel">
+    <article class="panel card">
         <div class="panel-heading">
             <div><h3>Inventory summary</h3><p>Current stock by category</p></div>
         </div>
         <div class="table-responsive">
-            <table class="data-table">
+            <table class="data-table table">
                 <thead><tr><th>Category</th><th>Items</th><th>Units</th></tr></thead>
                 <tbody>
                     <?php if (!$inventory): ?><tr><td colspan="3">No inventory records yet.</td></tr><?php endif; ?>

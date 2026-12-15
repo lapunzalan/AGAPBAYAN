@@ -306,6 +306,7 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
 <!doctype html>
 <html lang="en">
 <head>
+<link rel="stylesheet" href="assets/vendor/bootstrap/bootstrap.min.css">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#183c30">
@@ -432,15 +433,7 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
         .security-note i { margin-top: 1px; color: #568063; }
         .form-footer { margin-top: 27px; color: #a0aaa3; font-size: 10px; line-height: 1.6; text-align: center; }
         .form-footer b { color: #6a796f; font-weight: 700; }
-        @media (max-width: 820px) {
-            body { padding: 18px; }
-            .login-shell { max-width: 520px; min-height: 0; grid-template-columns: 1fr; border-radius: 18px; }
-            .brand-panel { display: none; }
-            .form-panel { padding: 35px clamp(24px, 7vw, 46px); }
-            .mobile-brand { display: inline-flex; align-items: center; gap: 10px; margin-bottom: 34px; color: var(--green-dark); text-decoration: none; }
-            .mobile-brand .brand-mark { width: 40px; height: 40px; border-color: #dce8dd; background: #eaf1eb; color: var(--green); font-size: 17px; }
-        }
-    
+
         /* Login-only visual redesign */
         body { background: #EFF6F0; min-height: 100vh; min-height: 100dvh; padding: 24px 16px; display: grid; place-items: center; }
         .login-shell { width: min(100%, 820px); min-height: 0; grid-template-columns: minmax(0,.78fr) minmax(0,1.22fr); border-radius: 28px; box-shadow: 0 18px 55px rgba(16,46,37,.16); }
@@ -469,14 +462,38 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
         .form-footer { font-size: 10px; margin-top: 10px; }
         .mobile-brand .brand-mark { border-radius: 50%; overflow: hidden; }
         .mobile-brand .brand-mark img { width: 100%; height: 100%; object-fit: contain; }
-        @media (max-width: 700px) {
-            .login-shell { width: min(100%,460px); grid-template-columns: 1fr; }
+        @media (max-width: 820px) {
+            body { padding: 16px; }
+            .login-shell { width: min(100%, 460px); grid-template-columns: 1fr; border-radius: 22px; }
             .design-two-brand { display: none; }
-            .mobile-brand { display: flex; margin-bottom: 18px; }
+            .mobile-brand {
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                text-align: center;
+                gap: 8px;
+                margin: 0 auto 16px;
+                color: #104a30;
+                text-decoration: none;
+            }
+            .mobile-brand .brand-mark {
+                width: 68px;
+                height: 68px;
+                border-radius: 50%;
+                background: #fff;
+                border: 2px solid #dfba83;
+                box-shadow: 0 6px 18px rgba(16, 46, 37, .12);
+                overflow: hidden;
+            }
+            .mobile-brand .brand-mark img { width: 100%; height: 100%; object-fit: contain; }
+            .mobile-brand .brand-name { font-size: 22px; color: #104a30; }
+            .mobile-brand .brand-name b { color: #b9893d; }
+            .mobile-brand .brand-caption { font-size: 10px; letter-spacing: 1.2px; color: #5f7468; }
             .form-panel { padding: 24px 20px; }
             .form-field input { font-size: 16px; }
         }
-        @media (min-width: 701px) { .mobile-brand { display: none; } }
+        @media (min-width: 821px) { .mobile-brand { display: none; } }
     </style>
 </head>
 <body>
@@ -494,7 +511,7 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
 
         <section class="form-panel" aria-labelledby="loginTitle">
             <a class="mobile-brand" href="login.php">
-                <span class="brand-mark"><img src="assets/images/san-francisco-logo.png" alt="Barangay San Francisco Logo" width="40" height="40"></span>
+                <span class="brand-mark"><img src="assets/images/san-francisco-logo.png" alt="Barangay San Francisco Logo" width="68" height="68"></span>
                 <span>
                     <span class="brand-name">AGAP<b>BAYAN</b></span>
                     <span class="brand-caption">COMMUNITY HEALTH</span>
@@ -530,7 +547,7 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
                     <label for="password">Password</label>
                     <div class="input-wrap">
                         <i class="input-icon fa-solid fa-lock"></i>
-                        <input id="password" type="password" name="password" placeholder="Enter your password" autocomplete="current-password" required>
+                        <input class="form-control" id="password" type="password" name="password" placeholder="Enter your password" autocomplete="current-password" required>
                         <button class="password-toggle" type="button" id="togglePassword" aria-label="Show password" aria-pressed="false">
                             <i class="fa-regular fa-eye"></i>
                         </button>
@@ -585,5 +602,6 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
             });
         })();
     </script>
+<script src="assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
 </body>
 </html>

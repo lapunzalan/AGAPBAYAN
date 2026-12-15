@@ -724,15 +724,15 @@ render_header('Inventory');
 <?php if ($loadError !== ''): ?><div class="alert alert-danger"><?= inv_h($loadError) ?></div><?php endif; ?>
 
 <div class="inventory-summary">
-    <div class="panel"><span>Total Items</span><strong><?= number_format($totalItems) ?></strong><small>Registered products</small></div>
-    <div class="panel"><span>Total Units</span><strong><?= number_format($totalUnits) ?></strong><small>Current stock</small></div>
-    <div class="panel"><span>Low Stock</span><strong class="warning-text"><?= number_format($lowStock) ?></strong><small>At or below reorder level</small></div>
-    <div class="panel"><span>Expiring Soon</span><strong class="warning-text"><?= number_format($expiringSoon) ?></strong><small>Within <?= INV_EXPIRY_SOON_DAYS ?> days</small></div>
-    <div class="panel"><span>Out of Stock</span><strong class="danger-text"><?= number_format($outOfStock) ?></strong><small>No stock on hand</small></div>
-    <div class="panel"><span>Expired Items</span><strong class="danger-text"><?= number_format($expiredItems) ?></strong><small>Expiry date passed</small></div>
+    <div class="panel card"><span>Total Items</span><strong><?= number_format($totalItems) ?></strong><small>Registered products</small></div>
+    <div class="panel card"><span>Total Units</span><strong><?= number_format($totalUnits) ?></strong><small>Current stock</small></div>
+    <div class="panel card"><span>Low Stock</span><strong class="warning-text"><?= number_format($lowStock) ?></strong><small>At or below reorder level</small></div>
+    <div class="panel card"><span>Expiring Soon</span><strong class="warning-text"><?= number_format($expiringSoon) ?></strong><small>Within <?= INV_EXPIRY_SOON_DAYS ?> days</small></div>
+    <div class="panel card"><span>Out of Stock</span><strong class="danger-text"><?= number_format($outOfStock) ?></strong><small>No stock on hand</small></div>
+    <div class="panel card"><span>Expired Items</span><strong class="danger-text"><?= number_format($expiredItems) ?></strong><small>Expiry date passed</small></div>
 </div>
 
-<div class="panel">
+<div class="panel card">
     <div class="panel-heading inventory-heading">
         <div>
             <h3>Inventory records</h3>
@@ -740,11 +740,11 @@ render_header('Inventory');
         </div>
         <div class="inventory-filters">
             <input type="search" id="inventorySearch" class="table-search" placeholder="Search inventory...">
-            <select id="categoryFilter">
+            <select class="form-select" id="categoryFilter">
                 <option value="">All categories</option>
                 <?php foreach (INV_CATEGORIES as $c): ?><option><?= inv_h($c) ?></option><?php endforeach; ?>
             </select>
-            <select id="statusFilter">
+            <select class="form-select" id="statusFilter">
                 <option value="">All statuses</option>
                 <option>Low Stock</option><option>Out of Stock</option><option>Expiring Soon</option><option>Expired</option><option>In Stock</option>
             </select>
@@ -753,7 +753,7 @@ render_header('Inventory');
     </div>
 
     <div class="table-responsive">
-        <table class="data-table" id="inventoryTable">
+        <table class="data-table table" id="inventoryTable">
             <thead>
                 <tr>
                     <th>Item</th><th>Category</th><th>Stock</th><th>Reorder level</th><th>Expiry</th><th>Status</th><th>Actions</th>
@@ -811,12 +811,12 @@ render_header('Inventory');
                 <div><label>Item name *</label><input name="item_name" required maxlength="200"></div>
                 <div>
                     <label>Category *</label>
-                    <select name="category" required><?php foreach (INV_CATEGORIES as $c): ?><option><?= inv_h($c) ?></option><?php endforeach; ?></select>
+                    <select class="form-select" name="category" required><?php foreach (INV_CATEGORIES as $c): ?><option><?= inv_h($c) ?></option><?php endforeach; ?></select>
                 </div>
                 <div><label>Unit *</label><input name="unit" value="Piece" required maxlength="30" placeholder="Tablet, vial, box..."></div>
-                <div><label>Reorder level *</label><input type="number" name="reorder_level" min="0" value="10" required></div>
-                <div><label>Expiry date</label><input type="date" name="expiry_date"></div>
-                <div><label>Opening stock</label><input type="number" name="initial_quantity" min="0" value="0"></div>
+                <div><label>Reorder level *</label><input class="form-control" type="number" name="reorder_level" min="0" value="10" required></div>
+                <div><label>Expiry date</label><input class="form-control" type="date" name="expiry_date"></div>
+                <div><label>Opening stock</label><input class="form-control" type="number" name="initial_quantity" min="0" value="0"></div>
                 <div><label>Note for opening stock</label><input name="remarks" maxlength="500" placeholder="Optional"></div>
             </div>
             <p class="inventory-note">Opening stock is recorded as a RESTOCK movement together with the item, so both succeed or neither does.</p>
@@ -842,14 +842,14 @@ render_header('Inventory');
                 <div><label>Item name *</label><input name="item_name" id="editName" required maxlength="200"></div>
                 <div>
                     <label>Category *</label>
-                    <select name="category" id="editCategory"><?php foreach (INV_CATEGORIES as $c): ?><option><?= inv_h($c) ?></option><?php endforeach; ?></select>
+                    <select class="form-select" name="category" id="editCategory"><?php foreach (INV_CATEGORIES as $c): ?><option><?= inv_h($c) ?></option><?php endforeach; ?></select>
                 </div>
                 <div><label>Unit *</label><input name="unit" id="editUnit" required maxlength="30"></div>
-                <div><label>Reorder level</label><input type="number" min="0" name="reorder_level" id="editReorder"></div>
-                <div><label>Expiry date</label><input type="date" name="expiry_date" id="editExpiry"></div>
+                <div><label>Reorder level</label><input class="form-control" type="number" min="0" name="reorder_level" id="editReorder"></div>
+                <div><label>Expiry date</label><input class="form-control" type="date" name="expiry_date" id="editExpiry"></div>
                 <div>
                     <label>Status</label>
-                    <select name="is_active" id="editActive"><option value="1">Active</option><option value="0">Inactive</option></select>
+                    <select class="form-select" name="is_active" id="editActive"><option value="1">Active</option><option value="0">Inactive</option></select>
                 </div>
             </div>
             <p class="inventory-note">Stock quantity cannot be edited here. Use Restock, Stock Out, Return or Dispose; the database updates stock automatically. A blank expiry date keeps the current one.</p>
@@ -881,17 +881,17 @@ render_header('Inventory');
             <input type="hidden" name="item_id" id="movementItemId">
             <h3 id="movementItemName" class="inventory-selected-item"></h3>
             <div class="inventory-form-grid">
-                <div><label>Current stock</label><input type="text" id="movementCurrent" readonly></div>
+                <div><label>Current stock</label><input class="form-control" type="text" id="movementCurrent" readonly></div>
                 <div>
                     <label>Movement type *</label>
-                    <select name="txn_type" id="movementType" required>
+                    <select class="form-select" name="txn_type" id="movementType" required>
                         <?php foreach (INV_TXN_TYPES as $k => $label): ?><option value="<?= inv_h($k) ?>"><?= inv_h($label) ?></option><?php endforeach; ?>
                     </select>
                 </div>
-                <div><label>Quantity *</label><input type="number" name="quantity" id="movementQty" min="1" required></div>
+                <div><label>Quantity *</label><input class="form-control" type="number" name="quantity" id="movementQty" min="1" required></div>
                 <div><label>Reference no.</label><input name="reference_no" maxlength="80"></div>
-                <div class="full-field"><label id="movementReasonLabel">Notes</label><textarea name="remarks" id="movementRemarks" rows="2" maxlength="500"></textarea></div>
-                <div id="movementReportWrap" class="hidden"><label>Health report # (optional)</label><input type="number" name="report_id" min="1"></div>
+                <div class="full-field"><label id="movementReasonLabel">Notes</label><textarea class="form-control" name="remarks" id="movementRemarks" rows="2" maxlength="500"></textarea></div>
+                <div id="movementReportWrap" class="hidden"><label>Health report # (optional)</label><input class="form-control" type="number" name="report_id" min="1"></div>
             </div>
             <p class="inventory-note" id="movementHint"></p>
             <div class="inventory-modal-actions">
@@ -912,7 +912,7 @@ render_header('Inventory');
             <h3>Movement history</h3>
             <p class="inventory-note" id="historyNote"></p>
             <div class="table-responsive">
-                <table class="data-table">
+                <table class="data-table table">
                     <thead><tr><th>Date</th><th>Type</th><th>Qty</th><th>By</th><th>Remarks</th><?php if ($isAdmin): ?><th></th><?php endif; ?></tr></thead>
                     <tbody id="detailsHistory"></tbody>
                 </table>
@@ -932,7 +932,7 @@ render_header('Inventory');
             <input type="hidden" name="action" value="edit_txn">
             <input type="hidden" name="txn_id" id="txnEditId">
             <div class="inventory-form-grid">
-                <div><label>Quantity</label><input type="number" name="quantity" id="txnEditQty" min="1"></div>
+                <div><label>Quantity</label><input class="form-control" type="number" name="quantity" id="txnEditQty" min="1"></div>
                 <div><label>Remarks</label><input name="remarks" id="txnEditRemarks" maxlength="500"></div>
             </div>
             <p class="inventory-note">Stock is re-balanced automatically. The change is refused if it would make stock negative.</p>

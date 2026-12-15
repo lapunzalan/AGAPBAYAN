@@ -215,10 +215,10 @@ function comm_render_audit(array $rows, string $title): void
 {
     if (!$rows) return;
     ?>
-    <section class="panel cm-audit">
+    <section class="panel cm-audit card">
         <h3><i class="fa-solid fa-clipboard-list"></i> <?= commEscape($title) ?></h3>
         <p class="cm-muted">Recorded automatically by database triggers. Entries cannot be edited or deleted.</p>
-        <div class="cm-scroll"><table class="cm-table">
+        <div class="cm-scroll"><table class="cm-table table">
             <thead><tr><th>When</th><th>Action</th><th>Record</th><th>By</th><th>Details</th></tr></thead>
             <tbody>
             <?php foreach ($rows as $a): ?>
@@ -550,9 +550,9 @@ if ($tab === 'residents') {
     <?php if ($error): ?><div class="alert alert-danger" role="alert"><?= commEscape($error) ?></div><?php endif; ?>
     <?php if ($dbDown): comm_down_notice('residents'); else: ?>
 
-    <section class="panel">
+    <section class="panel card">
         <h3>Purok summary <span class="cm-muted">(last 30 days)</span></h3>
-        <div class="cm-scroll"><table class="cm-table">
+        <div class="cm-scroll"><table class="cm-table table">
             <thead><tr><th>Purok</th><th>Residents</th><th>Reports</th><th>Completed</th><th>Open</th><th>Referred</th><th>Cancelled</th></tr></thead>
             <tbody>
             <?php foreach ($puroks as $p): ?>
@@ -568,11 +568,11 @@ if ($tab === 'residents') {
         </table></div>
     </section>
 
-    <section class="panel">
+    <section class="panel card">
         <form method="get" action="community.php" class="cm-filter">
             <input type="hidden" name="tab" value="residents">
             <input type="search" name="q" value="<?= commEscape($q) ?>" placeholder="Search by first or last name" maxlength="100" aria-label="Search residents">
-            <select name="purok" aria-label="Filter by purok">
+            <select class="form-select" name="purok" aria-label="Filter by purok">
                 <option value="">All puroks</option>
                 <?php foreach ($puroks as $p): ?>
                     <option value="<?= (int) $p['purok_id'] ?>" <?= $purokFilter === (int) $p['purok_id'] ? 'selected' : '' ?>><?= commEscape($p['purok_name']) ?></option>
@@ -581,7 +581,7 @@ if ($tab === 'residents') {
             <button class="btn btn-secondary" type="submit"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
         </form>
 
-        <div class="cm-scroll"><table class="cm-table">
+        <div class="cm-scroll"><table class="cm-table table">
             <thead><tr><th>Name</th><th>Sex</th><th>Age</th><th>Birth date</th><th>Civil status</th><th>Contact</th><th>Purok</th><th></th></tr></thead>
             <tbody>
             <?php foreach ($residents as $r): ?>
@@ -620,14 +620,14 @@ if ($tab === 'residents') {
                 <label>First name<input name="first_name" required maxlength="80" value="<?= commEscape($posted['first_name'] ?? '') ?>"></label>
                 <label>Middle name<input name="middle_name" maxlength="80" value="<?= commEscape($posted['middle_name'] ?? '') ?>"></label>
                 <label>Last name<input name="last_name" required maxlength="80" value="<?= commEscape($posted['last_name'] ?? '') ?>"></label>
-                <label>Sex<select name="sex" required>
+                <label>Sex<select class="form-select" name="sex" required>
                     <?php foreach (['M' => 'Male', 'F' => 'Female'] as $k => $v): ?><option value="<?= $k ?>" <?= ($posted['sex'] ?? '') === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?>
                 </select></label>
                 <label>Birth date<input type="date" name="birth_date" required min="1900-01-01" max="<?= date('Y-m-d') ?>" value="<?= commEscape($posted['birth_date'] ?? '') ?>"></label>
-                <label>Civil status<select name="civil_status">
+                <label>Civil status<select class="form-select" name="civil_status">
                     <?php foreach (COMM_CIVIL as $c): ?><option <?= ($posted['civil_status'] ?? 'Single') === $c ? 'selected' : '' ?>><?= $c ?></option><?php endforeach; ?>
                 </select></label>
-                <label>Purok<select name="purok_id" required>
+                <label>Purok<select class="form-select" name="purok_id" required>
                     <option value="">Select purok</option>
                     <?php foreach ($puroks as $p): ?><option value="<?= (int) $p['purok_id'] ?>" <?= (string) ($posted['purok_id'] ?? '') === (string) $p['purok_id'] ? 'selected' : '' ?>><?= commEscape($p['purok_name']) ?></option><?php endforeach; ?>
                 </select></label>
@@ -686,7 +686,7 @@ if ($tab === 'residents') {
 
     <div class="svc-grid">
         <?php foreach ($rows as $r): $active = comm_bool($r['is_active']); ?>
-            <article class="panel svc-card">
+            <article class="panel svc-card card">
                 <div class="svc-top">
                     <span class="svc-icon"><i class="fa-solid <?= commEscape(COMM_SVC_ICONS[$r['category']] ?? 'fa-heart-pulse') ?>"></i></span>
                     <span class="svc-pill <?= $active ? '' : 'scheduled' ?>"><?= $active ? commEscape($r['category']) : 'Inactive' ?></span>
@@ -710,7 +710,7 @@ if ($tab === 'residents') {
                 <?php endif; ?>
             </article>
         <?php endforeach; ?>
-        <?php if (!$rows): ?><div class="panel svc-card">No health services yet.</div><?php endif; ?>
+        <?php if (!$rows): ?><div class="panel svc-card card">No health services yet.</div><?php endif; ?>
     </div>
 
     <?php if ($isAdmin): ?>
@@ -725,9 +725,9 @@ if ($tab === 'residents') {
                 <input type="hidden" name="id" value="">
                 <div class="svc-modal-body"><div class="svc-fields">
                     <label>Service code<input name="service_code" required maxlength="20" pattern="[A-Za-z0-9_\-]{2,20}" placeholder="e.g. DENTAL-01"></label>
-                    <label>Category<select name="category"><?php foreach (array_keys(COMM_SVC_ICONS) as $c): ?><option><?= commEscape($c) ?></option><?php endforeach; ?></select></label>
+                    <label>Category<select class="form-select" name="category"><?php foreach (array_keys(COMM_SVC_ICONS) as $c): ?><option><?= commEscape($c) ?></option><?php endforeach; ?></select></label>
                     <label class="svc-wide">Service name<input name="service_name" required maxlength="120" placeholder="e.g. Dental Consultation"></label>
-                    <label class="svc-wide">Description<textarea name="description" rows="4" required placeholder="Describe the health service"></textarea></label>
+                    <label class="svc-wide">Description<textarea class="form-control" name="description" rows="4" required placeholder="Describe the health service"></textarea></label>
                     <label class="svc-wide cm-check" id="svcActiveWrap"><input type="checkbox" name="is_active" value="1" checked> Active (shown on the guest portal)</label>
                 </div></div>
                 <div class="svc-modal-footer">
@@ -839,10 +839,10 @@ if ($tab === 'residents') {
 
         <div><label>Title</label><input type="text" name="title" required maxlength="200" value="<?= commEscape($posted['title'] ?? '') ?>"></div>
         <div><label>Category</label>
-            <select name="category"><?php foreach (COMM_ANN_CATS as $c): ?><option <?= ($posted['category'] ?? 'General') === $c ? 'selected' : '' ?>><?= $c ?></option><?php endforeach; ?></select>
+            <select class="form-select" name="category"><?php foreach (COMM_ANN_CATS as $c): ?><option <?= ($posted['category'] ?? 'General') === $c ? 'selected' : '' ?>><?= $c ?></option><?php endforeach; ?></select>
         </div>
         <div><label>Status</label>
-            <select name="is_published">
+            <select class="form-select" name="is_published">
                 <option value="1" <?= ($posted['is_published'] ?? '1') === '1' ? 'selected' : '' ?>>Published</option>
                 <option value="0" <?= ($posted['is_published'] ?? '1') === '0' ? 'selected' : '' ?>>Draft (not public)</option>
             </select>
@@ -855,7 +855,7 @@ if ($tab === 'residents') {
         </div>
         <div class="cm-hint" id="annHint">Leave “Publish at” blank to publish now: the database stamps the time automatically. Set a future time to schedule.</div>
         <div class="full-field"><label>Announcement details</label>
-            <textarea name="body" rows="4" required maxlength="10000"><?= commEscape($posted['body'] ?? '') ?></textarea></div>
+            <textarea class="form-control" name="body" rows="4" required maxlength="10000"><?= commEscape($posted['body'] ?? '') ?></textarea></div>
         <div class="full-field">
             <button type="submit" class="btn btn-primary" id="annSave">Save announcement</button>
             <button type="button" class="btn btn-secondary" id="annCancel">Cancel</button>
@@ -863,7 +863,7 @@ if ($tab === 'residents') {
     </form>
 </div>
 
-<section class="panel cm-live">
+<section class="panel cm-live card">
     <strong><i class="fa-solid fa-globe"></i> Guest portal:</strong>
     <?php if ($guestOk): ?>
         <?= count($guestLive) ?> announcement<?= count($guestLive) === 1 ? '' : 's' ?> visible to the public right now.
@@ -879,7 +879,7 @@ if ($tab === 'residents') {
 
 <div class="announcement-grid">
     <?php foreach ($rows as $r): [$label, $cls] = $annState($r); ?>
-        <article class="panel announcement-card">
+        <article class="panel announcement-card card">
             <span class="announcement-icon"><i class="fa-solid fa-bullhorn"></i></span>
             <small><?= commEscape($r['category']) ?> · <?= commEscape(comm_fmt_ts($r['publish_at'])) ?><?= !empty($r['expires_at']) ? ' → ' . commEscape(comm_fmt_ts($r['expires_at'])) : '' ?></small>
             <h3><?= commEscape($r['title']) ?></h3>
@@ -907,7 +907,7 @@ if ($tab === 'residents') {
             </div>
         </article>
     <?php endforeach; ?>
-    <?php if (!$rows): ?><div class="panel empty-state">No announcements yet.</div><?php endif; ?>
+    <?php if (!$rows): ?><div class="panel empty-state card">No announcements yet.</div><?php endif; ?>
 </div>
 
 <?php if ($isAdmin) comm_render_audit($audit, 'Recent announcement changes'); ?>

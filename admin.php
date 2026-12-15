@@ -612,7 +612,7 @@ details.adm-edit .adm-form { min-width:260px; margin-top:8px; }
         <?php endforeach; ?>
     </div>
 
-    <section class="panel">
+    <section class="panel card">
         <h3>Monthly reports — <?= (int) $d['year'] ?></h3>
         <form method="get" class="adm-filter"><input type="hidden" name="tab" value="overview">
             <input type="hidden" name="from" value="<?= e($d['from']) ?>"><input type="hidden" name="to" value="<?= e($d['to']) ?>">
@@ -623,7 +623,7 @@ details.adm-edit .adm-form { min-width:260px; margin-top:8px; }
             array_map(static fn ($m) => $m + ['bar' => '<span class="adm-bar" style="width:' . round(100 * (int) $m['total'] / $max) . '%"></span>'], $d['monthly'])); ?>
     </section>
 
-    <section class="panel" style="margin-top:18px;">
+    <section class="panel card" style="margin-top:18px;">
         <h3>Service utilization</h3>
         <form method="get" class="adm-filter"><input type="hidden" name="tab" value="overview"><input type="hidden" name="year" value="<?= (int) $d['year'] ?>">
             <input type="date" name="from" value="<?= e($d['from']) ?>" aria-label="From"> <input type="date" name="to" value="<?= e($d['to']) ?>" aria-label="To">
@@ -633,17 +633,17 @@ details.adm-edit .adm-form { min-width:260px; margin-top:8px; }
 
 <?php elseif ($tab === 'staff'): ?>
     <div class="adm-grid">
-        <section class="panel">
+        <section class="panel card">
             <h3>Add staff account</h3>
             <form method="post" action="admin.php?tab=staff" class="adm-form" autocomplete="off">
                 <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>"><input type="hidden" name="action" value="create_user">
                 <label>Username *<input name="username" required minlength="3" maxlength="50" pattern="[A-Za-z0-9._\-]{3,50}" value="<?= e($posted['username'] ?? '') ?>"></label>
                 <label>Full name *<input name="full_name" required maxlength="120" value="<?= e($posted['full_name'] ?? '') ?>"></label>
                 <label>Email<input type="email" name="email" maxlength="120" value="<?= e($posted['email'] ?? '') ?>"></label>
-                <label>Role *<select name="role">
+                <label>Role *<select class="form-select" name="role">
                     <option value="health_worker" <?= ($posted['role'] ?? '') === 'health_worker' ? 'selected' : '' ?>>Health Worker</option>
                     <option value="admin" <?= ($posted['role'] ?? '') === 'admin' ? 'selected' : '' ?>>Admin</option></select></label>
-                <label>Temporary password * (8–72 characters)<input type="password" name="password" required minlength="8" maxlength="72" autocomplete="new-password"></label>
+                <label>Temporary password * (8–72 characters)<input class="form-control" type="password" name="password" required minlength="8" maxlength="72" autocomplete="new-password"></label>
                 <button class="adm-btn primary" type="submit">Create account</button>
             </form>
         </section>
@@ -651,10 +651,10 @@ details.adm-edit .adm-form { min-width:260px; margin-top:8px; }
     </div>
 
 <?php elseif ($tab === 'residents'): ?>
-    <section class="panel">
+    <section class="panel card">
         <form method="get" class="adm-filter"><input type="hidden" name="tab" value="residents">
             <input type="search" name="q" value="<?= e($d['q']) ?>" placeholder="Search name" maxlength="100">
-            <select name="purok"><option value="">All puroks</option>
+            <select class="form-select" name="purok"><option value="">All puroks</option>
                 <?php foreach ($d['puroks'] as $p): ?><option value="<?= (int) $p['purok_id'] ?>" <?= $d['purok'] === (int) $p['purok_id'] ? 'selected' : '' ?>><?= e($p['purok_name']) ?></option><?php endforeach; ?></select>
             <button class="adm-btn" type="submit">Search</button></form>
         <p class="adm-muted">Deactivating hides a resident from the registry but keeps all health-report history (soft delete).</p>
@@ -669,12 +669,12 @@ details.adm-edit .adm-form { min-width:260px; margin-top:8px; }
     </section>
 
 <?php elseif ($tab === 'reports'): $qs = ['tab' => 'reports', 'q' => $d['q'], 'status' => $d['status'], 'purok' => $d['purok'], 'service' => $d['service'], 'resident' => $d['resident'], 'from' => $d['from'], 'to' => $d['to']]; ?>
-    <section class="panel">
+    <section class="panel card">
         <form method="get" class="adm-filter"><input type="hidden" name="tab" value="reports">
             <input type="search" name="q" value="<?= e($d['q']) ?>" placeholder="Complaint / diagnosis" maxlength="100">
-            <select name="status"><option value="">Any status</option><?php foreach (ADM_STATUSES as $st): ?><option <?= $d['status'] === $st ? 'selected' : '' ?>><?= e($st) ?></option><?php endforeach; ?></select>
-            <select name="purok"><option value="">All puroks</option><?php foreach ($d['puroks'] as $p): ?><option value="<?= (int) $p['purok_id'] ?>" <?= $d['purok'] === (int) $p['purok_id'] ? 'selected' : '' ?>><?= e($p['purok_name']) ?></option><?php endforeach; ?></select>
-            <select name="service"><option value="">All services</option><?php foreach ($d['services'] as $sv): ?><option value="<?= (int) $sv['service_id'] ?>" <?= $d['service'] === (int) $sv['service_id'] ? 'selected' : '' ?>><?= e($sv['service_name']) ?></option><?php endforeach; ?></select>
+            <select class="form-select" name="status"><option value="">Any status</option><?php foreach (ADM_STATUSES as $st): ?><option <?= $d['status'] === $st ? 'selected' : '' ?>><?= e($st) ?></option><?php endforeach; ?></select>
+            <select class="form-select" name="purok"><option value="">All puroks</option><?php foreach ($d['puroks'] as $p): ?><option value="<?= (int) $p['purok_id'] ?>" <?= $d['purok'] === (int) $p['purok_id'] ? 'selected' : '' ?>><?= e($p['purok_name']) ?></option><?php endforeach; ?></select>
+            <select class="form-select" name="service"><option value="">All services</option><?php foreach ($d['services'] as $sv): ?><option value="<?= (int) $sv['service_id'] ?>" <?= $d['service'] === (int) $sv['service_id'] ? 'selected' : '' ?>><?= e($sv['service_name']) ?></option><?php endforeach; ?></select>
             <input type="number" name="resident" value="<?= e($d['resident'] ?? '') ?>" placeholder="Resident ID" min="1" style="width:120px">
             <input type="date" name="from" value="<?= e($d['from'] ?? '') ?>" aria-label="From"> <input type="date" name="to" value="<?= e($d['to'] ?? '') ?>" aria-label="To">
             <button class="adm-btn" type="submit">Filter</button></form>
@@ -689,7 +689,7 @@ details.adm-edit .adm-form { min-width:260px; margin-top:8px; }
     </section>
 
 <?php elseif ($tab === 'inventory'): ?>
-    <section class="panel">
+    <section class="panel card">
         <h3>Inventory items</h3>
         <p class="adm-muted">Stock changes only through transactions. An item with ledger history is deactivated instead of deleted.</p>
         <?php adm_table(['sku' => 'SKU', 'item_name' => 'Item', 'category' => 'Category', 'current_stock' => 'Stock', 'reorder_level' => 'Reorder', 'stock_status' => 'Stock status', 'expiry_date' => 'Expiry', 'expiry_status' => 'Expiry status'], $d['items'],
@@ -697,7 +697,7 @@ details.adm-edit .adm-form { min-width:260px; margin-top:8px; }
                 . adm_btn_form('inventory', 'delete_item', ['id' => $r['item_id']], 'Delete', 'Delete or deactivate this item?'), 'No active items.'); ?>
     </section>
     <?php if ($d['item']): ?>
-    <section class="panel" style="margin-top:18px;">
+    <section class="panel card" style="margin-top:18px;">
         <h3>Ledger for item #<?= (int) $d['item'] ?></h3>
         <?php adm_table(['txn_id' => 'Txn', 'txn_date' => 'Date', 'txn_type' => 'Type', 'quantity' => 'Qty', 'stock_effect' => 'Stock effect', 'performed_by_name' => 'By', 'remarks' => 'Remarks'], $d['history'],
             fn (array $r) => '<details class="adm-edit"><summary>Edit</summary><form method="post" action="admin.php?tab=inventory" class="adm-form">'
@@ -713,18 +713,18 @@ details.adm-edit .adm-form { min-width:260px; margin-top:8px; }
 
 <?php elseif ($tab === 'services'): ?>
     <div class="adm-grid">
-        <section class="panel">
+        <section class="panel card">
             <h3>Add service</h3>
             <form method="post" action="admin.php?tab=services" class="adm-form">
                 <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>"><input type="hidden" name="action" value="create_service">
                 <label>Code *<input name="service_code" required maxlength="20" pattern="[A-Za-z0-9_\-]{2,20}" value="<?= e($posted['service_code'] ?? '') ?>"></label>
                 <label>Name *<input name="service_name" required maxlength="120" value="<?= e($posted['service_name'] ?? '') ?>"></label>
-                <label>Category *<select name="category"><?php foreach (ADM_SVC_CATS as $c): ?><option <?= ($posted['category'] ?? '') === $c ? 'selected' : '' ?>><?= e($c) ?></option><?php endforeach; ?></select></label>
-                <label>Description *<textarea name="description" rows="3" required><?= e($posted['description'] ?? '') ?></textarea></label>
+                <label>Category *<select class="form-select" name="category"><?php foreach (ADM_SVC_CATS as $c): ?><option <?= ($posted['category'] ?? '') === $c ? 'selected' : '' ?>><?= e($c) ?></option><?php endforeach; ?></select></label>
+                <label>Description *<textarea class="form-control" name="description" rows="3" required><?= e($posted['description'] ?? '') ?></textarea></label>
                 <button class="adm-btn primary" type="submit">Add service</button>
             </form>
         </section>
-        <section class="panel">
+        <section class="panel card">
             <h3>All services (including inactive)</h3>
             <?php adm_table(['service_code' => 'Code', 'service_name' => 'Name', 'category' => 'Category', 'is_active' => 'Active'], $d['rows'] ?? [],
                 function (array $r): string {
@@ -743,7 +743,7 @@ details.adm-edit .adm-form { min-width:260px; margin-top:8px; }
     </div>
 
 <?php elseif ($tab === 'announcements'): ?>
-    <section class="panel">
+    <section class="panel card">
         <h3>All announcements</h3>
         <p class="adm-muted">Create and edit announcements in <a href="community.php?tab=announcements">Community → Announcements</a>. Admins can delete them here.</p>
         <?php adm_table(['announcement_id' => 'ID', 'title' => 'Title', 'category' => 'Category', 'is_published' => 'Published', 'publish_at' => 'Publish at', 'expires_at' => 'Expires', 'created_by_name' => 'Author'], $d['rows'] ?? [],
@@ -751,11 +751,11 @@ details.adm-edit .adm-form { min-width:260px; margin-top:8px; }
     </section>
 
 <?php elseif ($tab === 'audit'): ?>
-    <section class="panel">
+    <section class="panel card">
         <form method="get" class="adm-filter"><input type="hidden" name="tab" value="audit">
-            <select name="table"><option value="">All tables</option><?php foreach (ADM_AUDIT_TABLES as $t): ?><option <?= $d['table'] === $t ? 'selected' : '' ?>><?= e($t) ?></option><?php endforeach; ?></select>
+            <select class="form-select" name="table"><option value="">All tables</option><?php foreach (ADM_AUDIT_TABLES as $t): ?><option <?= $d['table'] === $t ? 'selected' : '' ?>><?= e($t) ?></option><?php endforeach; ?></select>
             <input name="record" value="<?= e($d['record']) ?>" placeholder="Record ID" maxlength="30" style="width:130px">
-            <select name="limit"><?php foreach ([25, 50, 100, 250] as $n): ?><option <?= $d['limit'] === $n ? 'selected' : '' ?>><?= $n ?></option><?php endforeach; ?></select>
+            <select class="form-select" name="limit"><?php foreach ([25, 50, 100, 250] as $n): ?><option <?= $d['limit'] === $n ? 'selected' : '' ?>><?= $n ?></option><?php endforeach; ?></select>
             <button class="adm-btn" type="submit">Filter</button></form>
         <?php adm_render_audit($d['audit'] ?? [], 'Audit trail', 'Append-only: the database blocks any UPDATE or DELETE on the audit log, and this page offers no way to change it. Password hashes are never recorded.'); ?>
     </section>

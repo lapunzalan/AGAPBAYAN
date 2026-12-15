@@ -27,15 +27,13 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
     if ($isAdmin) {
         $adminItems[] = ['label' => 'User Management', 'href' => 'settings.php?tab=users', 'icon' => 'fa-users-gear', 'active' => $currentScript === 'settings.php' && $currentTab === 'users'];
     }
-    $adminItems[] = ['label' => 'Settings', 'href' => 'settings.php?tab=details', 'icon' => 'fa-gear', 'active' => $currentScript === 'settings.php' && $currentTab !== 'users'];
-    
-    $initial = strtoupper(mb_substr((string) ($user['name'] ?? 'U'), 0, 1, 'UTF-8'));
-    $picPath = $user['profile_picture'] ?? '';
-    $hasPic = $picPath !== '' && strpos($picPath, 'uploads/profile/') === 0 && is_file(dirname(__DIR__) . '/' . $picPath);
+
+    $settingsActive = $currentScript === 'settings.php' && $currentTab !== 'users';
 ?>
 <!doctype html>
 <html lang="en">
 <head>
+<link rel="stylesheet" href="assets/vendor/bootstrap/bootstrap.min.css">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title><?= htmlspecialchars($pageTitle) ?> | AGAPBAYAN</title>
@@ -48,7 +46,7 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
     <link rel="stylesheet" href="assets/css/style.css">
 </head>
 <body>
-<div class="app-shell">
+<div class="app-shell d-flex">
     <aside class="sidebar" id="sidebar">
         <div class="brand-box">
             <img src="assets/images/san-francisco-logo.png" alt="Barangay San Francisco logo" width="42" height="42" style="border-radius:50%;object-fit:cover;background:#fff;padding:2px;flex-shrink:0;">
@@ -67,16 +65,22 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
                 </a>
             <?php endforeach; ?>
 
-            <span class="nav-label">ADMINISTRATION</span>
-            <?php foreach ($adminItems as $item): ?>
-                <a class="nav-item <?= $item['active'] ? 'active' : '' ?>" href="<?= htmlspecialchars($item['href']) ?>">
-                    <i class="fa-solid <?= htmlspecialchars($item['icon']) ?>"></i>
-                    <span><?= htmlspecialchars($item['label']) ?></span>
-                </a>
-            <?php endforeach; ?>
+            <?php if ($adminItems): ?>
+                <span class="nav-label">ADMINISTRATION</span>
+                <?php foreach ($adminItems as $item): ?>
+                    <a class="nav-item <?= $item['active'] ? 'active' : '' ?>" href="<?= htmlspecialchars($item['href']) ?>">
+                        <i class="fa-solid <?= htmlspecialchars($item['icon']) ?>"></i>
+                        <span><?= htmlspecialchars($item['label']) ?></span>
+                    </a>
+                <?php endforeach; ?>
+            <?php endif; ?>
         </nav>
 
         <div class="sidebar-foot">
+            <a class="nav-item <?= $settingsActive ? 'active' : '' ?>" href="settings.php?tab=details">
+                <i class="fa-solid fa-user"></i>
+                <span>Profile</span>
+            </a>
             <a class="nav-item logout-link" href="login.php?logout=1">
                 <i class="fa-solid fa-right-from-bracket"></i>
                 <span>Sign out</span>
@@ -84,9 +88,9 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
         </div>
     </aside>
 
-    <div class="main-wrap">
+    <div class="main-wrap flex-grow-1">
         <header class="topbar">
-            <button type="button" class="menu-toggle" id="menuToggle" aria-label="Toggle menu">
+            <button type="button" class="menu-toggle" id="menuToggle" aria-controls="sidebar" aria-expanded="false" aria-label="Toggle menu">
                 <i class="fa-solid fa-bars"></i>
             </button>
 
@@ -111,18 +115,6 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
                         </div>
                     </div>
                 </div>
-
-                <a href="settings.php" class="user-chip">
-                    <?php if ($hasPic): ?>
-                        <img src="<?= htmlspecialchars($picPath) ?>" alt="Avatar" class="user-avatar-img">
-                    <?php else: ?>
-                        <span class="user-avatar"><?= htmlspecialchars($initial) ?></span>
-                    <?php endif; ?>
-                    <div>
-                        <b><?= htmlspecialchars((string) ($user['name'] ?? 'Staff')) ?></b>
-                        <small><?= htmlspecialchars(ucwords(str_replace('_', ' ', $role))) ?></small>
-                    </div>
-                </a>
             </div>
         </header>
 
@@ -145,6 +137,7 @@ function render_footer(): void
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="assets/js/app.js"></script>
 <script src="assets/js/notifications.js"></script>
+<script src="assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
 </body>
 </html>
 <?php

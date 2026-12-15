@@ -39,32 +39,13 @@ function agap_settings_escape($value): string
     return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 }
 
-function agap_settings_delete_photo(?string $path): void
-{
-    if (
-        !$path ||
-        strpos($path, 'uploads/profile/') !== 0 ||
-        strpos($path, '..') !== false
-    ) {
-        return;
-    }
-
-    $file = __DIR__ . DIRECTORY_SEPARATOR .
-        str_replace('/', DIRECTORY_SEPARATOR, $path);
-
-    if (is_file($file)) {
-        @unlink($file);
-    }
-}
-
 function agap_settings_load_user(int $userId, array $sessionUser): array
 {
     return [
-        'id'              => $userId,
-        'name'            => (string) ($sessionUser['name'] ?? 'Staff'),
-        'email'           => (string) ($sessionUser['email'] ?? ''),
-        'role'            => (string) ($sessionUser['role'] ?? 'health_worker'),
-        'profile_picture' => $sessionUser['profile_picture'] ?? null,
+        'id'    => $userId,
+        'name'  => (string) ($sessionUser['name'] ?? 'Staff'),
+        'email' => (string) ($sessionUser['email'] ?? ''),
+        'role'  => (string) ($sessionUser['role'] ?? 'health_worker'),
     ];
 }
 
@@ -209,8 +190,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $name = trim((string) ($_POST['name'] ?? ''));
             $email = trim((string) ($_POST['email'] ?? ''));
 
-            $newPhotoPath = null;
-
             if ($name === '' || $email === '') {
                 $error = 'Please complete all required fields.';
             } elseif (
@@ -220,75 +199,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $error = 'Name or email exceeds the allowed length.';
             } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
                 $error = 'Please enter a valid email address.';
-            }
-
-            if (
-                !$error &&
-                isset($_FILES['profile_picture']) &&
-                $_FILES['profile_picture']['error'] !== UPLOAD_ERR_NO_FILE
-            ) {
-                $file = $_FILES['profile_picture'];
-
-                if ($file['error'] !== UPLOAD_ERR_OK) {
-                    $error = 'Image upload failed. Please try again.';
-                } elseif ($file['size'] > 2 * 1024 * 1024) {
-                    $error = 'Profile picture must not exceed 2 MB.';
-                } elseif (!is_uploaded_file($file['tmp_name'])) {
-                    $error = 'Invalid uploaded file.';
-                } else {
-                    $allowedTypes = [
-                        'image/jpeg' => 'jpg',
-                        'image/png'  => 'png',
-                        'image/webp' => 'webp',
-                    ];
-
-                    $finfo = new finfo(FILEINFO_MIME_TYPE);
-                    $mimeType = $finfo->file($file['tmp_name']);
-                    $imageInfo = @getimagesize($file['tmp_name']);
-
-                    if (
-                        !isset($allowedTypes[$mimeType]) ||
-                        !$imageInfo ||
-                        ($imageInfo['mime'] ?? '') !== $mimeType
-                    ) {
-                        $error = 'Only JPG, PNG, and WEBP images are allowed.';
-                    } else {
-                        $uploadDir = __DIR__
-                            . DIRECTORY_SEPARATOR . 'uploads'
-                            . DIRECTORY_SEPARATOR . 'profile';
-
-                        if (!is_dir($uploadDir)) {
-                            if (
-                                !mkdir($uploadDir, 0755, true) &&
-                                !is_dir($uploadDir)
-                            ) {
-                                $error = 'Unable to create the profile folder.';
-                            }
-                        }
-
-                        if (!$error && !is_writable($uploadDir)) {
-                            $error = 'The profile folder is not writable. Check folder permissions.';
-                        }
-
-                        if (!$error) {
-                            $extension = $allowedTypes[$mimeType];
-                            $fileName = bin2hex(random_bytes(16)) . '.' . $extension;
-                            $destination = $uploadDir . DIRECTORY_SEPARATOR . $fileName;
-
-                            if (move_uploaded_file($file['tmp_name'], $destination)) {
-                                $newPhotoPath = 'uploads/profile/' . $fileName;
-                            } else {
-                                $error = 'Unable to save the profile picture.';
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (!$error) {
-                if ($newPhotoPath) {
-                    agap_settings_delete_photo($newPhotoPath);
-                }
+            } else {
                 $error = 'Profile updates are not yet enabled in the current database schema (missing sp_update_staff_profile).';
             }
         }
@@ -369,30 +280,7 @@ $sessionUser = current_user() ?? [];
 $user = agap_settings_load_user($userId, $sessionUser);
 
 $roleName = ucwords(str_replace('_', ' ', (string) ($user['role'] ?? 'staff')));
-$initial = strtoupper(mb_substr((string) ($user['name'] ?? 'U'), 0, 1, 'UTF-8'));
 $systemUsers = $_SESSION['managed_users'] ?? [];
-
-/* ==========================================
-   PROFILE IMAGE
-========================================== */
-
-$profileImageExists = false;
-$profileImageUrl = '';
-
-$rawPic = (string) ($user['profile_picture'] ?? '');
-if (
-    $rawPic !== '' &&
-    strpos($rawPic, 'uploads/profile/') === 0 &&
-    strpos($rawPic, '..') === false
-) {
-    $imageFile = __DIR__ . DIRECTORY_SEPARATOR .
-        str_replace('/', DIRECTORY_SEPARATOR, $rawPic);
-
-    if (is_file($imageFile)) {
-        $profileImageExists = true;
-        $profileImageUrl = $rawPic . '?v=' . filemtime($imageFile);
-    }
-}
 
 /* ==========================================
    HEADER
@@ -582,7 +470,7 @@ render_header($activeTab === 'users' ? 'User Management' : 'Settings');
 
                         <div class="um-field">
                             <label for="umPassword">Password</label>
-                            <input
+                            <input class="form-control"
                                 type="password"
                                 id="umPassword"
                                 name="password"
@@ -596,7 +484,7 @@ render_header($activeTab === 'users' ? 'User Management' : 'Settings');
 
                         <div class="um-field">
                             <label for="umRole">User Role</label>
-                            <select id="umRole" name="role" required>
+                            <select class="form-select" id="umRole" name="role" required>
                                 <option value="" disabled <?= empty($postedStaff['role']) ? 'selected' : '' ?>>Select role</option>
                                 <option value="health_worker" <?= ($postedStaff['role'] ?? '') === 'health_worker' ? 'selected' : '' ?>>Health Worker</option>
                                 <option value="admin" <?= ($postedStaff['role'] ?? '') === 'admin' ? 'selected' : '' ?>>Admin</option>
@@ -616,7 +504,7 @@ render_header($activeTab === 'users' ? 'User Management' : 'Settings');
                 <p class="um-sub">Authorized users</p>
 
                 <div class="um-table-wrap">
-                    <table class="um-table">
+                    <table class="um-table table">
                         <thead>
                             <tr>
                                 <th>NAME</th>
@@ -676,7 +564,6 @@ render_header($activeTab === 'users' ? 'User Management' : 'Settings');
             <form
                 method="POST"
                 action="settings.php?tab=details"
-                enctype="multipart/form-data"
                 id="profileForm"
                 class="settings-main-form"
             >
@@ -738,67 +625,6 @@ render_header($activeTab === 'users' ? 'User Management' : 'Settings');
                             <i class="fa-solid fa-user-shield"></i>
                             <?= agap_settings_escape($roleName) ?>
                             <span class="settings-role-tag">Assigned role</span>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="settings-field-row" id="profile">
-                    <div class="settings-field-description">
-                        <label>Profile Picture</label>
-                        <p>This is where people will see your actual face in the system.</p>
-                        <span class="settings-field-hint">JPG, PNG or WEBP · Maximum 2 MB</span>
-                    </div>
-
-                    <div class="settings-field-control">
-                        <div class="settings-photo-upload-layout">
-                            <div class="settings-photo-current">
-                                <?php if ($profileImageExists): ?>
-                                    <img
-                                        src="<?= agap_settings_escape($profileImageUrl) ?>"
-                                        alt="Current profile picture"
-                                        id="settingsPhotoPreview"
-                                    >
-                                <?php else: ?>
-                                    <div
-                                        class="settings-photo-initial"
-                                        id="settingsPhotoInitial"
-                                    >
-                                        <?= agap_settings_escape($initial) ?>
-                                    </div>
-                                    <img
-                                        src=""
-                                        alt="Profile picture preview"
-                                        id="settingsPhotoPreview"
-                                        class="settings-photo-preview-hidden"
-                                    >
-                                <?php endif; ?>
-                            </div>
-
-                            <label
-                                for="profilePicture"
-                                class="settings-upload-dropzone"
-                                id="settingsDropzone"
-                            >
-                                <span class="settings-upload-icon">
-                                    <i class="fa-solid fa-cloud-arrow-up"></i>
-                                </span>
-                                <strong>Click here to upload your file or drag and drop</strong>
-                                <span>Supported formats: JPG, PNG, WEBP (2 MB max)</span>
-                                <span
-                                    class="settings-upload-selected"
-                                    id="selectedFileName"
-                                >
-                                    No file selected
-                                </span>
-                            </label>
-
-                            <input
-                                type="file"
-                                name="profile_picture"
-                                id="profilePicture"
-                                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-                                hidden
-                            >
                         </div>
                     </div>
                 </div>
@@ -917,82 +743,6 @@ render_header($activeTab === 'users' ? 'User Management' : 'Settings');
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-    const input = document.getElementById('profilePicture');
-    const preview = document.getElementById('settingsPhotoPreview');
-    const initial = document.getElementById('settingsPhotoInitial');
-    const dropzone = document.getElementById('settingsDropzone');
-    const fileName = document.getElementById('selectedFileName');
-
-    const allowedTypes = [
-        'image/jpeg',
-        'image/png',
-        'image/webp'
-    ];
-
-    function previewFile(file) {
-        if (!file || !input || !preview || !fileName) {
-            return;
-        }
-
-        if (!allowedTypes.includes(file.type)) {
-            alert('Please select a JPG, PNG, or WEBP image.');
-            input.value = '';
-            fileName.textContent = 'No file selected';
-            return;
-        }
-
-        if (file.size > 2 * 1024 * 1024) {
-            alert('Profile picture must not exceed 2 MB.');
-            input.value = '';
-            fileName.textContent = 'No file selected';
-            return;
-        }
-
-        const reader = new FileReader();
-
-        reader.onload = function (event) {
-            preview.src = event.target.result;
-            preview.classList.remove('settings-photo-preview-hidden');
-
-            if (initial) {
-                initial.style.display = 'none';
-            }
-        };
-
-        reader.readAsDataURL(file);
-        fileName.textContent = file.name;
-    }
-
-    if (input && preview) {
-        input.addEventListener('change', function () {
-            previewFile(this.files[0]);
-        });
-    }
-
-    if (dropzone && input) {
-        ['dragenter', 'dragover'].forEach(function (eventName) {
-            dropzone.addEventListener(eventName, function (event) {
-                event.preventDefault();
-                dropzone.classList.add('settings-dropzone-active');
-            });
-        });
-
-        ['dragleave', 'drop'].forEach(function (eventName) {
-            dropzone.addEventListener(eventName, function (event) {
-                event.preventDefault();
-                dropzone.classList.remove('settings-dropzone-active');
-            });
-        });
-
-        dropzone.addEventListener('drop', function (event) {
-            const files = event.dataTransfer.files;
-            if (files.length > 0) {
-                input.files = files;
-                previewFile(files[0]);
-            }
-        });
-    }
-
     const tabs = document.querySelectorAll('.settings-tabs .settings-tab');
     tabs.forEach(function (tab) {
         tab.addEventListener('click', function () {

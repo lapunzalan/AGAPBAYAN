@@ -237,6 +237,7 @@ $pageTitles = [
 <!doctype html>
 <html lang="en">
 <head>
+<link rel="stylesheet" href="assets/vendor/bootstrap/bootstrap.min.css">
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#1e4736">
@@ -414,8 +415,8 @@ $pageTitles = [
             </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
                 
-                <input type="search" id="guestSvcSearch" placeholder="Search services..." style="padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;">
-                <select id="guestSvcStatus" style="padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;">
+                <input class="form-control" type="search" id="guestSvcSearch" placeholder="Search services..." style="padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;">
+                <select class="form-select" id="guestSvcStatus" style="padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;">
                     <option value="">All categories</option>
                     <?php foreach (array_unique(array_column($services, 'category')) as $cat): ?>
                         <option value="<?= g_escape($cat) ?>"><?= g_escape($cat) ?></option>
@@ -475,7 +476,7 @@ $pageTitles = [
         </div>
 
         <div class="g-table-wrap">
-            <table class="g-table">
+            <table class="g-table table">
                 <thead>
                     <tr>
                         <th>Day</th>
@@ -543,11 +544,11 @@ $pageTitles = [
         <section class="g-card v3-report">
           <div class="v3-heading"><i class="fa-solid fa-clipboard-list"></i><div><h3>Community Concern Details</h3><p>Preview of the required information.</p></div></div>
           <fieldset disabled><legend><i class="fa-solid fa-user-shield"></i> Reporter Information</legend>
-          <div class="v3-fields"><label>Full Name<input placeholder="Enter your full name"></label><label>Birthday<input type="date"></label></div>
+          <div class="v3-fields"><label>Full Name<input placeholder="Enter your full name"></label><label>Birthday<input class="form-control" type="date"></label></div>
           <label>Contact Number (Optional)<input placeholder="09XXXXXXXXX"></label></fieldset>
           <fieldset disabled><legend><i class="fa-solid fa-notes-medical"></i> Concern Information</legend>
-          <div class="v3-fields"><label>Report Category<select><option>Select category</option><option>Fever</option><option>Cough</option><option>Flu-like symptoms</option><option>Diarrhea</option><option>Skin concern</option><option>Environmental concern</option><option>Other</option></select></label><label>Area<select><option>Select Purok</option><option>Purok 1</option><option>Purok 2</option><option>Purok 3</option></select></label></div>
-          <label>Description<textarea rows="5" placeholder="Describe the concern without names or exact addresses."></textarea></label><small>0 / 500 characters</small></fieldset>
+          <div class="v3-fields"><label>Report Category<select class="form-select"><option>Select category</option><option>Fever</option><option>Cough</option><option>Flu-like symptoms</option><option>Diarrhea</option><option>Skin concern</option><option>Environmental concern</option><option>Other</option></select></label><label>Area<select class="form-select"><option>Select Purok</option><option>Purok 1</option><option>Purok 2</option><option>Purok 3</option></select></label></div>
+          <label>Description<textarea class="form-control" rows="5" placeholder="Describe the concern without names or exact addresses."></textarea></label><small>0 / 500 characters</small></fieldset>
           <div class="v3-notice"><strong>Privacy Notice</strong><p>When reporting is enabled, authorized staff will review submitted concerns. Do not include other identifying information in the description.</p></div>
           <label class="v3-consent"><input type="checkbox" disabled> I understand and agree to submit this concern for staff review.</label>
           <button type="button" class="g-btn g-btn-primary" disabled>Submit Concern</button>
@@ -564,7 +565,7 @@ $pageTitles = [
         <nav class="v2-tabs" aria-label="Resource sections"><a href="guest.php?page=report">Report a Concern</a><a href="guest.php?page=track" class="active" aria-current="page">Track My Reports</a></nav>
         <div class="g-section-head"><div><span class="g-eyebrow guest-eyebrow">REPORT STATUS</span><h2>Track My Reports</h2><p>Online report tracking is not available yet.</p></div></div>
         <div class="v3-notice"><i class="fa-solid fa-lock"></i> For your privacy, individual report status should only be disclosed after authorized staff verify your identity. Please visit the health center.</div>
-        <section class="g-card v3-report"><div class="v3-heading"><i class="fa-solid fa-user-lock"></i><div><h3>Report Status Verification</h3><p>Form preview only. Do not enter personal information.</p></div></div><fieldset disabled><div class="v3-fields"><label>Full Name<input placeholder="Enter your full name"></label><label>Birthday<input type="date"></label></div><button type="button" class="g-btn g-btn-primary" disabled>Continue to Verification</button></fieldset></section>
+        <section class="g-card v3-report"><div class="v3-heading"><i class="fa-solid fa-user-lock"></i><div><h3>Report Status Verification</h3><p>Form preview only. Do not enter personal information.</p></div></div><fieldset disabled><div class="v3-fields"><label>Full Name<input placeholder="Enter your full name"></label><label>Birthday<input class="form-control" type="date"></label></div><button type="button" class="g-btn g-btn-primary" disabled>Continue to Verification</button></fieldset></section>
         <details class="g-card"><summary>Existing resident registry lookup (not report tracking)</summary>
         <?php if (empty($residentAccount)): ?>
             <div class="g-grid-2">
@@ -576,11 +577,11 @@ $pageTitles = [
 
                         <div class="g-field">
                             <label for="trkLast">Last Name *</label>
-                            <input id="trkLast" type="text" name="last_name" maxlength="80" required placeholder="Dela Cruz" autocomplete="family-name">
+                            <input class="form-control" id="trkLast" type="text" name="last_name" maxlength="80" required placeholder="Dela Cruz" autocomplete="family-name">
                         </div>
                         <div class="g-field">
                             <label for="trkFirst">First Name *</label>
-                            <input id="trkFirst" type="text" name="first_name" maxlength="80" required placeholder="Juan" autocomplete="given-name">
+                            <input class="form-control" id="trkFirst" type="text" name="first_name" maxlength="80" required placeholder="Juan" autocomplete="given-name">
                         </div>
                         <div class="g-field">
                             <label for="trkDob">Date of Birth *</label>
@@ -700,5 +701,6 @@ $pageTitles = [
 </footer>
 
 <script src="assets/js/guest.js" defer></script>
+<script src="assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
 </body>
 </html>

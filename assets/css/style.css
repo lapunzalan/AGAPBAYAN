@@ -4132,3 +4132,15 @@ button {
         place-items: center;
     }
 }
+/* Bootstrap compatibility and mobile navigation */
+.app-shell .main-wrap { min-width:0; width:calc(100% - 265px); }
+.card.panel, .card.dr-stat-card { --bs-card-bg:transparent; --bs-card-border-width:0; color:inherit; }
+.table.data-table { --bs-table-bg:transparent; --bs-table-color:inherit; margin-bottom:0; }
+.table.data-table > :not(caption) > * > * { background-color:transparent; color:inherit; box-shadow:none; }
+@media(max-width:960px){
+.app-shell .main-wrap { width:100%; }
+.app-shell .sidebar { visibility:hidden; z-index:1050; }
+.app-shell .sidebar.open { visibility:visible; transform:translateX(0); }
+body.agap-menu-open::after { content:""; position:fixed; inset:0; background:rgba(0,0,0,.35); z-index:1040; }
+body.agap-menu-open .topbar { z-index:1045; }
+}

@@ -42,7 +42,7 @@ const REPORT_FILTERS = [
     'date_to'     => 'DATE',
 ];
 
-const REPORT_PER_PAGE   = 50;   // keep small: OFFSET cost grows with page number on 1M rows
+const REPORT_PER_PAGE   = 15;   // max 15 reports per page
 const RESIDENT_PICK_MAX = 10;
 
 const REPORT_STATUSES    = ['Pending', 'In Progress', 'Completed', 'Referred', 'Cancelled'];
@@ -409,6 +409,12 @@ function fetch_report_page(array $f, int $limit, int $offset): array
         $st->execute([...$vals, $limit, $offset]);
         return $st->fetchAll();
     });
+}
+
+function fetch_recent_submissions(int $limit = 5): array
+{
+    $blank = read_filters([]);
+    return fetch_report_page($blank, max(1, $limit), 0);
 }
 
 function fetch_report(int $id): ?array
@@ -780,19 +786,21 @@ $filters = read_filters($_GET);
 $page    = max(1, (int) ($_GET['page'] ?? 1));
 
 $rows = [];
+$recentSubmissions = [];
 $services = [];
 $totals = array_fill_keys(array_merge(['Total'], REPORT_STATUSES), 0);
 $filteredTotal = 0;
 $loadError = '';
 
 try {
-    $services      = array_map('describe_service', fetch_services());
-    $filteredTotal = fetch_report_count($filters);
-    $totalPages    = max(1, (int) ceil($filteredTotal / REPORT_PER_PAGE));
-    $page          = min($page, $totalPages);
-    $offset        = ($page - 1) * REPORT_PER_PAGE;
-    $rows          = $filteredTotal > 0 ? fetch_report_page($filters, REPORT_PER_PAGE, $offset) : [];
-    $totals        = fetch_status_totals();
+    $services          = array_map('describe_service', fetch_services());
+    $filteredTotal     = fetch_report_count($filters);
+    $totalPages        = max(1, (int) ceil($filteredTotal / REPORT_PER_PAGE));
+    $page              = min($page, $totalPages);
+    $offset            = ($page - 1) * REPORT_PER_PAGE;
+    $rows              = $filteredTotal > 0 ? fetch_report_page($filters, REPORT_PER_PAGE, $offset) : [];
+    $recentSubmissions = fetch_recent_submissions(5);
+    $totals            = fetch_status_totals();
 } catch (Throwable $e) {
     error_log('health-reports load [' . ($e instanceof PDOException ? (string) ($e->errorInfo[0] ?? '') : get_class($e)) . ']: ' . pg_message($e));
     $loadError  = friendly_db_error($e);
@@ -815,10 +823,109 @@ render_header('Health Reports');
     .resident-picker .picker-results { position: absolute; left: 0; right: 0; z-index: 20; background: #fff; border: 1px solid #d0d7de; border-radius: 8px; max-height: 220px; overflow-y: auto; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
     .resident-picker .picker-results button { display: block; width: 100%; text-align: left; padding: 8px 12px; background: none; border: 0; cursor: pointer; }
     .resident-picker .picker-results button:hover { background: #f3f6f9; }
-    .report-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 12px; }
-    .report-filters label { display: block; font-size: .8rem; margin-bottom: 2px; }
+    .recent-reports-panel { margin-bottom: 18px; }
+    .recent-reports-panel .panel-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 12px;
+    }
+    .recent-reports-panel .recent-see-all {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        border-radius: 8px;
+        background: #eef4f0;
+        color: #1d4d3b;
+        font-size: 12px;
+        font-weight: 600;
+        text-decoration: none;
+        white-space: nowrap;
+    }
+    .recent-reports-panel .recent-see-all:hover {
+        background: #dfeae3;
+        color: #153b2d;
+    }
+    .report-filters {
+        display: grid;
+        grid-template-columns: minmax(180px, 1.5fr) repeat(4, minmax(130px, 1fr)) auto;
+        gap: 12px 14px;
+        align-items: end;
+        margin-bottom: 14px;
+    }
+    .report-filters .filter-field { display: grid; gap: 5px; min-width: 0; }
+    .report-filters label { display: block; font-size: 12px; font-weight: 600; color: #34443c; margin: 0; }
+    .report-filters input[type="search"],
+    .report-filters input[type="date"],
+    .report-filters select {
+        width: 100%;
+        min-height: 38px;
+        padding: 7px 10px;
+        border: 1px solid #d5dfd8;
+        border-radius: 8px;
+        font-size: 13px;
+        background: #fff;
+    }
+    .report-filters .filter-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        white-space: nowrap;
+    }
+    .reports-summary {
+        margin-bottom: 12px;
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: #f4f7f5;
+        color: #4b5d54;
+        font-size: 12px;
+        font-weight: 500;
+    }
+    .data-table th, .data-table td {
+        padding: 11px 12px;
+        vertical-align: middle;
+    }
+    .reports-pagination {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-top: 16px;
+        padding-top: 14px;
+        border-top: 1px solid #e7ece8;
+    }
+    .reports-pagination .page-nav {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+    }
+    .reports-pagination .page-jump {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .reports-pagination .page-jump input {
+        width: 105px;
+        min-height: 36px;
+        padding: 6px 10px;
+        border: 1px solid #d5dfd8;
+        border-radius: 8px;
+        font-size: 13px;
+    }
     .report-modal-error { color: #b42318; margin: 8px 0; }
     .hidden { display: none; }
+    @media (max-width: 1024px) {
+        .report-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .report-filters .filter-actions { grid-column: 1 / -1; justify-content: flex-start; }
+    }
+    @media (max-width: 640px) {
+        .report-filters { grid-template-columns: 1fr; }
+    }
 </style>
 
 <section class="welcome-row">
@@ -839,9 +946,9 @@ render_header('Health Reports');
 <?php if ($loadError): ?><div class="alert alert-danger"><?= hr_h($loadError) ?></div><?php endif; ?>
 
 <div class="report-status-summary">
-    <div class="panel"><span>Total reports</span><strong><?= number_format((int) $totals['Total']) ?></strong></div>
+    <div class="panel card"><span>Total reports</span><strong><?= number_format((int) $totals['Total']) ?></strong></div>
     <?php foreach (REPORT_STATUSES as $s): ?>
-        <div class="panel"><span><?= hr_h($s) ?></span><strong><?= number_format((int) $totals[$s]) ?></strong></div>
+        <div class="panel card"><span><?= hr_h($s) ?></span><strong><?= number_format((int) $totals[$s]) ?></strong></div>
     <?php endforeach; ?>
 </div>
 
@@ -855,7 +962,7 @@ render_header('Health Reports');
 
         <div class="full-field resident-picker">
             <label for="residentSearch">Resident <small>(type at least 2 letters)</small></label>
-            <input type="text" id="residentSearch" placeholder="Search resident name..." value="">
+            <input class="form-control" type="text" id="residentSearch" placeholder="Search resident name..." value="">
             <input type="hidden" name="resident_id" id="residentId" value="<?= hr_h($old['resident_id'] ?? '') ?>">
             <div class="picker-results hidden" id="residentResults"></div>
             <small id="residentChosen"></small>
@@ -863,7 +970,7 @@ render_header('Health Reports');
 
         <div>
             <label for="newService">Service</label>
-            <select name="service_id" id="newService" required>
+            <select class="form-select" name="service_id" id="newService" required>
                 <option value="">Select service</option>
                 <?php foreach ($activeServices as $sv): ?>
                     <option value="<?= (int) $sv['id'] ?>" <?= (string) ($old['service_id'] ?? '') === (string) $sv['id'] ? 'selected' : '' ?>><?= hr_h($sv['name']) ?></option>
@@ -878,7 +985,7 @@ render_header('Health Reports');
 
         <div>
             <label for="newVisitType">Visit type</label>
-            <select name="visit_type" id="newVisitType">
+            <select class="form-select" name="visit_type" id="newVisitType">
                 <?php foreach (REPORT_VISIT_TYPES as $vt): ?>
                     <option <?= ($old['visit_type'] ?? 'Walk-in') === $vt ? 'selected' : '' ?>><?= hr_h($vt) ?></option>
                 <?php endforeach; ?>
@@ -887,7 +994,7 @@ render_header('Health Reports');
 
         <div>
             <label for="newStatus">Initial status</label>
-            <select name="status" id="newStatus">
+            <select class="form-select" name="status" id="newStatus">
                 <?php foreach (CREATE_STATUSES as $st): ?>
                     <option <?= ($old['status'] ?? 'Pending') === $st ? 'selected' : '' ?>><?= hr_h($st) ?></option>
                 <?php endforeach; ?>
@@ -896,12 +1003,12 @@ render_header('Health Reports');
 
         <div class="full-field">
             <label for="newComplaint">Chief complaint</label>
-            <textarea name="chief_complaint" id="newComplaint" rows="2" maxlength="2000" required><?= hr_h($old['chief_complaint'] ?? '') ?></textarea>
+            <textarea class="form-control" name="chief_complaint" id="newComplaint" rows="2" maxlength="2000" required><?= hr_h($old['chief_complaint'] ?? '') ?></textarea>
         </div>
 
         <div class="full-field">
             <label for="newDiagnosis">Diagnosis <small>(optional)</small></label>
-            <textarea name="diagnosis" id="newDiagnosis" rows="2" maxlength="2000"><?= hr_h($old['diagnosis'] ?? '') ?></textarea>
+            <textarea class="form-control" name="diagnosis" id="newDiagnosis" rows="2" maxlength="2000"><?= hr_h($old['diagnosis'] ?? '') ?></textarea>
         </div>
 
         <div>
@@ -919,7 +1026,7 @@ render_header('Health Reports');
 
         <div class="full-field">
             <label for="newRemarks">Remarks <small>(optional)</small></label>
-            <textarea name="remarks" id="newRemarks" rows="2" maxlength="2000"><?= hr_h($old['remarks'] ?? '') ?></textarea>
+            <textarea class="form-control" name="remarks" id="newRemarks" rows="2" maxlength="2000"><?= hr_h($old['remarks'] ?? '') ?></textarea>
         </div>
 
         <div class="full-field">
@@ -929,7 +1036,42 @@ render_header('Health Reports');
 </div>
 <?php endif; ?>
 
-<div class="panel">
+<section class="panel card recent-reports-panel" id="recentSubmissions">
+    <div class="panel-heading">
+        <div>
+            <h3>Recent community reports</h3>
+            <p>Latest submissions for review</p>
+        </div>
+        <a class="recent-see-all" href="#recordedReports">See all <i class="fa-solid fa-arrow-down"></i></a>
+    </div>
+
+    <div class="table-responsive">
+        <table class="data-table table">
+            <thead>
+                <tr>
+                    <th>Report</th>
+                    <th>Area</th>
+                    <th>Date</th>
+                    <th>Status</th>
+                </tr>
+            </thead>
+            <tbody>
+            <?php if (empty($recentSubmissions)): ?>
+                <tr><td colspan="4" style="text-align:center;">No reports recorded yet.</td></tr>
+            <?php else: foreach ($recentSubmissions as $rawRecent): $rec = describe_report($rawRecent); ?>
+                <tr>
+                    <td><b><?= hr_h($rec['service'] !== '' ? $rec['service'] : 'Health Report') ?></b></td>
+                    <td><?= hr_h($rec['purok'] !== '' ? $rec['purok'] : 'Not specified') ?></td>
+                    <td><?= hr_h($rec['visit_date'] !== '' ? fmt_date($rec['visit_date']) : $rec['created_at']) ?></td>
+                    <td><span class="status <?= hr_h(status_slug($rec['status'])) ?>"><?= hr_h($rec['status']) ?></span></td>
+                </tr>
+            <?php endforeach; endif; ?>
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<div class="panel card" id="recordedReports">
     <div class="panel-heading">
         <div>
             <h3>Recorded reports</h3>
@@ -938,48 +1080,48 @@ render_header('Health Reports');
     </div>
 
     <form method="GET" class="report-filters">
-        <div>
+        <div class="filter-field">
             <label for="fq">Search</label>
             <input class="table-search" type="search" name="q" id="fq" maxlength="100" placeholder="Name, complaint, diagnosis..." value="<?= hr_h($filters['q'] ?? '') ?>">
         </div>
-        <div>
+        <div class="filter-field">
             <label for="fstatus">Status</label>
-            <select name="status" id="fstatus">
+            <select class="form-select" name="status" id="fstatus">
                 <option value="">All</option>
                 <?php foreach (REPORT_STATUSES as $s): ?>
                     <option <?= ($filters['status'] ?? '') === $s ? 'selected' : '' ?>><?= hr_h($s) ?></option>
                 <?php endforeach; ?>
             </select>
         </div>
-        <div>
+        <div class="filter-field">
             <label for="fservice">Service</label>
-            <select name="service_id" id="fservice">
+            <select class="form-select" name="service_id" id="fservice">
                 <option value="">All</option>
                 <?php foreach ($services as $sv): ?>
                     <option value="<?= (int) $sv['id'] ?>" <?= (int) ($filters['service_id'] ?? 0) === $sv['id'] ? 'selected' : '' ?>><?= hr_h($sv['name']) ?></option>
                 <?php endforeach; ?>
             </select>
         </div>
-        <div>
+        <div class="filter-field">
             <label for="ffrom">From</label>
             <input type="date" name="date_from" id="ffrom" value="<?= hr_h($filters['date_from'] ?? '') ?>">
         </div>
-        <div>
+        <div class="filter-field">
             <label for="fto">To</label>
             <input type="date" name="date_to" id="fto" value="<?= hr_h($filters['date_to'] ?? '') ?>">
         </div>
-        <div>
+        <div class="filter-actions">
             <button type="submit" class="btn btn-primary">Search</button>
             <?php if ($hasFilters): ?><a class="btn btn-secondary" href="health-reports.php">Clear</a><?php endif; ?>
         </div>
     </form>
 
     <div class="reports-summary">
-        Showing <?= number_format($showingFrom) ?> to <?= number_format($showingTo) ?> of <?= number_format($filteredTotal) ?> reports
+        Showing <?= number_format($showingFrom) ?> to <?= number_format($showingTo) ?> of <?= number_format($filteredTotal) ?> reports (up to <?= REPORT_PER_PAGE ?> per page)
     </div>
 
     <div class="table-responsive">
-        <table class="data-table">
+        <table class="data-table table">
             <thead>
                 <tr>
                     <th>Report ID</th>
@@ -1017,20 +1159,22 @@ render_header('Health Reports');
 
     <?php if ($totalPages > 1): ?>
         <div class="reports-pagination">
-            <?php if ($page > 1): ?>
-                <a href="<?= hr_h(report_url($filters, 1)) ?>" class="btn btn-secondary">First</a>
-                <a href="<?= hr_h(report_url($filters, $page - 1)) ?>" class="btn btn-secondary"><i class="fa-solid fa-chevron-left"></i> Previous</a>
-            <?php endif; ?>
-            <span>Page <?= number_format($page) ?> of <?= number_format($totalPages) ?></span>
-            <?php if ($page < $totalPages): ?>
-                <a href="<?= hr_h(report_url($filters, $page + 1)) ?>" class="btn btn-primary">Next <i class="fa-solid fa-chevron-right"></i></a>
-                <a href="<?= hr_h(report_url($filters, $totalPages)) ?>" class="btn btn-secondary">Last</a>
-            <?php endif; ?>
-            <form method="GET" style="display:inline-flex;gap:6px;margin-left:12px;">
+            <div class="page-nav">
+                <?php if ($page > 1): ?>
+                    <a href="<?= hr_h(report_url($filters, 1)) ?>" class="btn btn-secondary">First</a>
+                    <a href="<?= hr_h(report_url($filters, $page - 1)) ?>" class="btn btn-secondary"><i class="fa-solid fa-chevron-left"></i> Previous</a>
+                <?php endif; ?>
+                <span>Page <b><?= number_format($page) ?></b> of <b><?= number_format($totalPages) ?></b></span>
+                <?php if ($page < $totalPages): ?>
+                    <a href="<?= hr_h(report_url($filters, $page + 1)) ?>" class="btn btn-primary">Next <i class="fa-solid fa-chevron-right"></i></a>
+                    <a href="<?= hr_h(report_url($filters, $totalPages)) ?>" class="btn btn-secondary">Last</a>
+                <?php endif; ?>
+            </div>
+            <form method="GET" class="page-jump">
                 <?php foreach (['q', 'status', 'service_id', 'date_from', 'date_to'] as $k): if (($filters[$k] ?? null) !== null): ?>
                     <input type="hidden" name="<?= hr_h($k) ?>" value="<?= hr_h($filters[$k]) ?>">
                 <?php endif; endforeach; ?>
-                <input type="number" name="page" min="1" max="<?= (int) $totalPages ?>" placeholder="Go to page" style="width:110px;">
+                <input type="number" name="page" min="1" max="<?= (int) $totalPages ?>" placeholder="Go to page">
                 <button type="submit" class="btn btn-secondary">Go</button>
             </form>
         </div>
@@ -1068,7 +1212,7 @@ render_header('Health Reports');
 
                 <div>
                     <label for="editService">Service</label>
-                    <select name="service_id" id="editService">
+                    <select class="form-select" name="service_id" id="editService">
                         <?php foreach ($services as $sv): ?>
                             <option value="<?= (int) $sv['id'] ?>"><?= hr_h($sv['name']) ?></option>
                         <?php endforeach; ?>
@@ -1080,37 +1224,37 @@ render_header('Health Reports');
                 </div>
                 <div>
                     <label for="editVisitType">Visit type</label>
-                    <select name="visit_type" id="editVisitType">
+                    <select class="form-select" name="visit_type" id="editVisitType">
                         <?php foreach (REPORT_VISIT_TYPES as $vt): ?><option><?= hr_h($vt) ?></option><?php endforeach; ?>
                     </select>
                 </div>
                 <div>
                     <label for="modalStatus">Status</label>
-                    <select name="status" id="modalStatus"></select>
+                    <select class="form-select" name="status" id="modalStatus"></select>
                 </div>
                 <div class="full-field">
                     <label for="editComplaint">Chief complaint</label>
-                    <textarea name="chief_complaint" id="editComplaint" rows="2" maxlength="2000"></textarea>
+                    <textarea class="form-control" name="chief_complaint" id="editComplaint" rows="2" maxlength="2000"></textarea>
                 </div>
                 <div class="full-field">
                     <label for="editDiagnosis">Diagnosis</label>
-                    <textarea name="diagnosis" id="editDiagnosis" rows="2" maxlength="2000"></textarea>
+                    <textarea class="form-control" name="diagnosis" id="editDiagnosis" rows="2" maxlength="2000"></textarea>
                 </div>
                 <div>
                     <label for="editTemp">Temperature (&deg;C)</label>
-                    <input type="number" name="temperature_c" id="editTemp" step="0.1" min="30" max="45">
+                    <input class="form-control" type="number" name="temperature_c" id="editTemp" step="0.1" min="30" max="45">
                 </div>
                 <div>
                     <label for="editSys">BP systolic</label>
-                    <input type="number" name="bp_systolic" id="editSys" min="30" max="300">
+                    <input class="form-control" type="number" name="bp_systolic" id="editSys" min="30" max="300">
                 </div>
                 <div>
                     <label for="editDia">BP diastolic</label>
-                    <input type="number" name="bp_diastolic" id="editDia" min="20" max="200">
+                    <input class="form-control" type="number" name="bp_diastolic" id="editDia" min="20" max="200">
                 </div>
                 <div class="full-field">
                     <label for="editRemarks">Remarks</label>
-                    <textarea name="remarks" id="editRemarks" rows="2" maxlength="2000"></textarea>
+                    <textarea class="form-control" name="remarks" id="editRemarks" rows="2" maxlength="2000"></textarea>
                     <p class="report-modal-hint">Blank text fields keep their current value. Status changes follow the workflow: a Completed report can only move to Referred, and a Cancelled report cannot change.</p>
                 </div>
 

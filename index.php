@@ -185,11 +185,15 @@ render_header('Dashboard');
   .dashboard-reference .dr-spacious .dr-watch-row > div {flex:1;min-width:100px;overflow-wrap:anywhere;}
   .dashboard-reference .dr-spacious .dr-watch-row b,.dashboard-reference .dr-spacious .dr-watch-row small,.dashboard-reference .dr-spacious .dr-watch-row em {font-size:11px;}
   .dashboard-reference .dr-spacious .dr-watch-row em {margin-left:auto;white-space:nowrap;}
-  .dashboard-reference .dr-spacious .dr-category-area {margin:0;padding:0;border:0;height:100%;display:flex;flex-direction:column;justify-content:space-between;gap:14px;}
-  .dashboard-reference .dr-spacious .dr-category-title {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}
-  .dashboard-reference .dr-spacious .dr-donut-line {display:grid;grid-template-columns:minmax(0,180px) minmax(0,1fr);gap:18px;align-items:center;}
-  .dashboard-reference .dr-spacious .dr-donut {position:relative;width:100%;height:170px;}
-  .dashboard-reference .dr-spacious .legend-list {min-width:0;overflow-wrap:anywhere;}
+  .dashboard-reference .dr-spacious .dr-category-area {margin:0;padding:0;border:0;height:100%;display:flex;flex-direction:column;justify-content:space-between;gap:18px;}
+  .dashboard-reference .dr-spacious .dr-category-title {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;}
+  .dashboard-reference .dr-spacious .dr-donut-line {display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:24px;align-items:center;flex:1;}
+  .dashboard-reference .dr-spacious .dr-donut {position:relative;width:100%;height:220px;}
+  .dashboard-reference .dr-spacious .legend-list {min-width:0;display:grid;gap:10px;}
+  .dashboard-reference .dr-spacious .legend-list > * {display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12.5px;padding:2px 0;}
+  .dashboard-reference .dr-spacious .legend-list b,
+  .dashboard-reference .dr-spacious .legend-list span:last-child,
+  .dashboard-reference .dr-spacious .legend-list em {white-space:nowrap;flex-shrink:0;}
   @media(max-width:1100px){.dashboard-reference .dr-spacious .dr-lower-grid{grid-template-columns:minmax(0,1fr);}}
   @media(max-width:600px){.dashboard-reference .dr-spacious .dr-donut-line{grid-template-columns:minmax(0,1fr);}.dashboard-reference .dr-spacious .dr-map-panel .dr-map-box{height:300px;min-height:300px;}.dashboard-reference .dr-spacious .panel{padding:14px;}.dashboard-reference .dr-spacious .map-note{margin-left:0;}}
   </style>
@@ -269,7 +273,6 @@ render_header('Dashboard');
     </section>
   </section>
 </div>
-
 
 <?php
 render_footer();

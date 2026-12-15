@@ -183,7 +183,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 ========================================================= */
 $services      = [];
 $announcements = [];
-$puroks        = [];
 $dbUnavailable = false;
 
 try {
@@ -193,14 +192,6 @@ try {
             $pdo,
             'SELECT announcement_id, title, publish_at FROM agapbayan.fn_public_announcements(:lim)',
             [':lim' => 2]
-        )));
-
-        // Per-purok resident counts. Today..today keeps the report-count part of the function
-        // to a near-empty date range, so this stays cheap on a 1M-row health_reports table.
-        $puroks = g_cached('purok_residents', 600, static fn(): array => pg_run('guest', static fn(PDO $pdo): array => g_rows(
-            $pdo,
-            'SELECT purok_id, purok_name, residents FROM agapbayan.fn_purok_summary(:d_from, :d_to)',
-            [':d_from' => date('Y-m-d'), ':d_to' => date('Y-m-d')]
         )));
     } elseif ($page === 'services') {
         $services = g_cached('services', 300, static fn(): array => pg_run('guest', static fn(PDO $pdo): array => g_rows(
@@ -384,21 +375,6 @@ $pageTitles = [
                 <span class="g-explore-link resource-open">Explore <i class="fa-solid fa-arrow-right"></i></span>
             </a>
         </section>
-
-        <?php if (!empty($puroks)): ?>
-            <div class="g-resources-head">
-                <span class="g-eyebrow guest-eyebrow">COMMUNITY AT A GLANCE</span>
-                <h2>Registered residents by Purok</h2>
-            </div>
-            <section class="g-grid-3">
-                <?php foreach ($puroks as $p): ?>
-                    <article class="g-card">
-                        <h3><?= g_escape($p['purok_name']) ?></h3>
-                        <p><b><?= number_format((int) $p['residents']) ?></b> registered residents</p>
-                    </article>
-                <?php endforeach; ?>
-            </section>
-        <?php endif; ?>
 
     <?php
     /* =========================================================

@@ -47,15 +47,17 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
     <link rel="stylesheet" href="assets/css/style.css">
 </head>
-<body>
+<body class="sidebar-collapsed">
 <a class="skip-link" href="#mainContent">Skip to main content</a>
 <div class="app-shell d-flex">
     <aside class="sidebar" id="sidebar">
-        <div class="brand-box">
-            <img src="assets/images/san-francisco-logo.png" alt="Barangay San Francisco logo" width="42" height="42" style="border-radius:50%;object-fit:cover;background:#fff;padding:2px;flex-shrink:0;">
-            <div>
-                <strong>AGAPBAYAN</strong>
-                <small>BARANGAY SAN FRANCISCO</small>
+        <div class="sidebar-top">
+            <div class="brand-box">
+                <img src="assets/images/san-francisco-logo.png" alt="Barangay San Francisco logo" width="38" height="38" style="border-radius:50%;object-fit:cover;background:#fff;padding:2px;flex-shrink:0;">
+                <div>
+                    <strong>AGAPBAYAN</strong>
+                    <small>BARANGAY SAN FRANCISCO</small>
+                </div>
             </div>
         </div>
 
@@ -94,9 +96,8 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
     <div class="main-wrap flex-grow-1">
         <header class="topbar">
             <button type="button" class="menu-toggle" id="menuToggle" aria-controls="sidebar" aria-expanded="false" aria-label="Toggle menu">
-                <i class="fa-solid fa-bars"></i>
+                <i class="fa-solid fa-bars" aria-hidden="true"></i>
             </button>
-
             <div class="topbar-title"><strong><?= htmlspecialchars($pageTitle) ?></strong><span class="topbar-date" id="liveDate"></span></div>
 
             <div class="topbar-actions">
@@ -132,6 +133,8 @@ function render_footer(): void
     </div>
 </div>
 
+<div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
 <script>
     window.APP_BASE_URL = <?= json_encode(rtrim(dirname($_SERVER['SCRIPT_NAME']), '/\\')) ?>;
     window.notificationCsrf = <?= json_encode($_SESSION['notif_csrf'] ?? '') ?>;
@@ -140,6 +143,93 @@ function render_footer(): void
 <script src="assets/js/app.js"></script>
 <script src="assets/js/notifications.js"></script>
 <script src="assets/vendor/bootstrap/bootstrap.bundle.min.js"></script>
+<script>
+(function () {
+    const STORAGE_KEY = 'agapbayan_sidebar_collapsed';
+    const btn = document.getElementById('menuToggle');
+    const sidebar = document.getElementById('sidebar');
+    const sidebarTop = sidebar ? sidebar.querySelector('.sidebar-top') : null;
+    const topbar = document.querySelector('.topbar');
+    const topbarTitle = topbar ? topbar.querySelector('.topbar-title') : null;
+    const backdrop = document.getElementById('sidebarBackdrop');
+    const mobileQuery = window.matchMedia('(max-width: 960px)');
+
+    function isMobile() {
+        return mobileQuery.matches;
+    }
+
+    function readSavedCollapsed() {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        return saved === null ? true : saved === '1';
+    }
+
+    function placeToggleButton(collapsed) {
+        if (!btn) return;
+        if (!collapsed && sidebarTop) {
+            // Kapag bukas ang sidebar: ilipat sa tabi ng logo at AGAPBAYAN sa kaliwa
+            if (btn.parentElement !== sidebarTop) {
+                sidebarTop.insertBefore(btn, sidebarTop.firstChild);
+            }
+            btn.style.position = 'static';
+            btn.style.order = '-1';
+            btn.style.marginRight = '8px';
+        } else if (topbar) {
+            // Kapag naka-collapse: ibalik sa kaliwa ng topbar
+            if (btn.parentElement !== topbar) {
+                topbar.insertBefore(btn, topbarTitle || topbar.firstChild);
+            }
+            btn.style.position = 'relative';
+            btn.style.order = '';
+            btn.style.marginRight = '12px';
+        }
+    }
+
+    function setSidebarCollapsed(collapsed) {
+        if (isMobile()) {
+            document.body.classList.remove('sidebar-collapsed');
+            document.body.classList.toggle('sidebar-open', !collapsed);
+            if (sidebar) sidebar.classList.toggle('open', !collapsed);
+        } else {
+            document.body.classList.remove('sidebar-open');
+            document.body.classList.toggle('sidebar-collapsed', collapsed);
+            if (sidebar) sidebar.classList.remove('open');
+        }
+        placeToggleButton(collapsed);
+        if (btn) {
+            btn.setAttribute('aria-expanded', String(!collapsed));
+        }
+    }
+
+    // Initial state
+    setSidebarCollapsed(readSavedCollapsed());
+
+    if (btn) {
+        btn.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+
+            const currentlyCollapsed = isMobile()
+                ? !document.body.classList.contains('sidebar-open')
+                : document.body.classList.contains('sidebar-collapsed');
+
+            const nextCollapsed = !currentlyCollapsed;
+            localStorage.setItem(STORAGE_KEY, nextCollapsed ? '1' : '0');
+            setSidebarCollapsed(nextCollapsed);
+        });
+    }
+
+    if (backdrop) {
+        backdrop.addEventListener('click', function () {
+            localStorage.setItem(STORAGE_KEY, '1');
+            setSidebarCollapsed(true);
+        });
+    }
+
+    mobileQuery.addEventListener('change', function () {
+        setSidebarCollapsed(readSavedCollapsed());
+    });
+})();
+</script>
 </body>
 </html>
 <?php

@@ -3887,3 +3887,17 @@ body.sidebar-collapsed .main-wrap {
 .adm-conn { font-size:12px; color:#586b60; }
 .adm-audit { margin-top:20px; }
 @media(max-width:820px){ .adm-grid { grid-template-columns:1fr; } }
+
+/* Pula ang Sign out link sa sidebar */
+.sidebar-foot .nav-item.logout-link,
+.sidebar-foot .nav-item.logout-link i,
+.sidebar-foot .nav-item.logout-link span {
+    color: #e06c60 !important;
+}
+
+.sidebar-foot .nav-item.logout-link:hover,
+.sidebar-foot .nav-item.logout-link:hover i,
+.sidebar-foot .nav-item.logout-link:hover span {
+    background: rgba(224, 108, 96, 0.14) !important;
+    color: #ff8a7e !important;
+}

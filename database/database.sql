@@ -217,6 +217,8 @@ CREATE TABLE IF NOT EXISTS users (
   CONSTRAINT ck_users_failed   CHECK (failed_attempts >= 0)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_users_username_ci ON users (lower(username));
+-- Login matches by email too, so an email may belong to only one account.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_ci ON users (lower(email)) WHERE email IS NOT NULL;
 
 -- ---------------------------------------------------------------------
 -- residents
@@ -683,38 +685,7 @@ AS $$
   LIMIT  1
 $$;
 
-RESET ROLE;
-
-CREATE OR REPLACE FUNCTION public.get_login_account(p_email varchar)
-RETURNS TABLE (
-    id              integer,
-    name            varchar,
-    email           varchar,
-    role            varchar,
-    password_hash   text,
-    profile_picture text
-)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
-AS $$
-  SELECT u.user_id::integer,
-         u.full_name::varchar,
-         u.email::varchar,
-         u.role::varchar,
-         u.password_hash,
-         NULL::text AS profile_picture
-  FROM   agapbayan.users u
-  WHERE  u.is_active
-    AND  (u.locked_until IS NULL OR u.locked_until <= now())
-    AND  (lower(u.email) = lower(btrim(p_email)) OR lower(u.username) = lower(btrim(p_email)))
-  LIMIT  1
-$$;
-
-ALTER FUNCTION public.get_login_account(varchar) OWNER TO agap_owner;
-GRANT USAGE ON SCHEMA public TO agap_auth;
-GRANT EXECUTE ON FUNCTION public.get_login_account(varchar) TO agap_auth;
-
-SET ROLE agap_owner;
-SET search_path = agapbayan, public;
+-- (legacy public.get_login_account removed: login and settings both use fn_auth_get_user)
 
 -- ---------------------------------------------------------------------
 -- AUTH: resident portal identity check (role: agap_resident_auth)
@@ -1231,7 +1202,7 @@ BEGIN
   RETURNING user_id INTO p_user_id;
 EXCEPTION
   WHEN unique_violation THEN
-    RAISE EXCEPTION 'Username "%" is already taken', p_username USING ERRCODE = '23505';
+    RAISE EXCEPTION 'Username "%" or that email is already in use', p_username USING ERRCODE = '23505';
   WHEN check_violation THEN
     RAISE EXCEPTION 'Invalid user data: %', SQLERRM USING ERRCODE = '23514';
 END $$;
@@ -1679,6 +1650,55 @@ GRANT EXECUTE ON PROCEDURE sp_create_resident, sp_create_health_report, sp_updat
 
 GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA agapbayan TO agap_admin;
 -- guests and resident_auth intentionally receive NO procedure privileges.
+
+-- ---------------------------------------------------------------------
+-- Staff self-service (settings.php)
+-- ---------------------------------------------------------------------
+-- A staff member edits ONLY their own name/email.
+CREATE OR REPLACE PROCEDURE sp_update_staff_profile(p_actor integer, p_full_name text, p_email text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+BEGIN
+  PERFORM fn_require_role(p_actor, 'admin', 'health_worker');
+  p_full_name := btrim(coalesce(p_full_name, ''));
+  IF p_full_name = '' THEN
+    RAISE EXCEPTION 'Full name is required' USING ERRCODE = '22023';
+  END IF;
+  UPDATE users
+  SET    full_name = p_full_name,
+         email     = nullif(btrim(coalesce(p_email, '')), '')
+  WHERE  user_id = p_actor;
+EXCEPTION
+  WHEN unique_violation THEN
+    RAISE EXCEPTION 'That email address is already used by another account' USING ERRCODE = '23505';
+  WHEN check_violation THEN
+    RAISE EXCEPTION 'Invalid profile data: %', SQLERRM USING ERRCODE = '23514';
+END $$;
+
+-- PHP verifies the current password (password_verify) and passes the hash it
+-- verified against (p_old_hash) plus the new bcrypt hash. The UPDATE only
+-- succeeds if the stored hash is still p_old_hash, so a concurrent change
+-- cannot be overwritten. Plaintext passwords never reach the database.
+CREATE OR REPLACE PROCEDURE sp_change_staff_password(p_actor integer, p_old_hash text, p_new_hash text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+BEGIN
+  PERFORM fn_require_role(p_actor, 'admin', 'health_worker');
+  IF p_old_hash IS NULL OR p_new_hash IS NULL OR p_new_hash !~ '^\$2[abxy]\$' THEN
+    RAISE EXCEPTION 'new password must be supplied as a bcrypt hash (use PHP password_hash)';
+  END IF;
+  UPDATE users
+  SET    password_hash = p_new_hash
+  WHERE  user_id = p_actor AND is_active AND password_hash = p_old_hash;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Password was not changed; your credentials changed meanwhile. Please sign in again.'
+      USING ERRCODE = '28P01';
+  END IF;
+END $$;
+
+REVOKE ALL ON PROCEDURE sp_update_staff_profile, sp_change_staff_password FROM PUBLIC;
+GRANT EXECUTE ON PROCEDURE sp_update_staff_profile, sp_change_staff_password
+      TO agap_health_worker, agap_admin;
 
 RESET ROLE;
 

@@ -23,12 +23,13 @@ $pdo = pg_db('auth');
 
 $success = '';
 $error = '';
-$postedStaff = [];
 
-$activeTab = (string) ($_GET['tab'] ?? 'details');
-if (!in_array($activeTab, ['details', 'users'], true) || ($activeTab === 'users' && !$isAdmin)) {
-    $activeTab = 'details';
+// User management now lives in the Admin Console.
+if (($_GET['tab'] ?? '') === 'users') {
+    header('Location: ' . ($isAdmin ? 'admin.php?tab=staff' : 'settings.php?tab=details'));
+    exit;
 }
+$activeTab = (($_GET['tab'] ?? '') === 'security') ? 'security' : 'details';
 
 /* ==========================================
    HELPER FUNCTIONS
@@ -46,34 +47,6 @@ function agap_settings_load_user(int $userId, array $sessionUser): array
         'name'  => (string) ($sessionUser['name'] ?? 'Staff'),
         'email' => (string) ($sessionUser['email'] ?? ''),
         'role'  => (string) ($sessionUser['role'] ?? 'health_worker'),
-    ];
-}
-
-function agap_settings_make_username(string $fullName, string $email): string
-{
-    $base = $email !== '' && str_contains($email, '@')
-        ? strstr($email, '@', true)
-        : $fullName;
-    $clean = strtolower((string) preg_replace('/[^A-Za-z0-9._-]/', '', str_replace(' ', '.', (string) $base)));
-    $clean = trim($clean, '._-');
-    if (strlen($clean) < 3) {
-        $clean = 'staff_' . substr(bin2hex(random_bytes(3)), 0, 6);
-    }
-    return substr($clean, 0, 50);
-}
-
-/* ==========================================
-   INITIALIZE SYSTEM ACCOUNTS LIST (SESSION CACHE)
-========================================== */
-
-if (!isset($_SESSION['managed_users']) || !is_array($_SESSION['managed_users'])) {
-    $_SESSION['managed_users'] = [
-        [
-            'name'    => (string) ($sessionUser['name'] ?? 'Barangay Administrator'),
-            'email'   => (string) ($sessionUser['email'] ?? 'admin@agapbayan.local'),
-            'role'    => (string) ($sessionUser['role'] ?? 'admin'),
-            'created' => 'Dec 09, 2026',
-        ],
     ];
 }
 
@@ -107,84 +80,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $action = $_POST['action'] ?? '';
 
         /* ======================================
-           1. CREATE USER (USER MANAGEMENT)
+           1. UPDATE PROFILE (SETTINGS > DETAILS)
         ====================================== */
-        if ($action === 'create_user') {
-            $activeTab = 'users';
-
-            if (!$isAdmin) {
-                $error = 'Access denied. Admin only.';
-            } else {
-                $fullName = trim((string) ($_POST['full_name'] ?? ''));
-                $email    = trim((string) ($_POST['email'] ?? ''));
-                $password = (string) ($_POST['password'] ?? '');
-                $role     = trim((string) ($_POST['role'] ?? ''));
-
-                $postedStaff = [
-                    'full_name' => $fullName,
-                    'email'     => $email,
-                    'role'      => $role,
-                ];
-
-                if ($fullName === '' || mb_strlen($fullName, 'UTF-8') > 120) {
-                    $error = 'Please enter a valid full name (up to 120 characters).';
-                } elseif ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || mb_strlen($email) > 120) {
-                    $error = 'Please enter a valid email address.';
-                } elseif (strlen($password) < 8 || strlen($password) > 72) {
-                    $error = 'Password must be at least 8 characters.';
-                } elseif (!in_array($role, ['admin', 'health_worker'], true)) {
-                    $error = 'Please select a valid user role.';
-                } else {
-                    try {
-                        $username = agap_settings_make_username($fullName, $email);
-                        $hash = password_hash($password, PASSWORD_BCRYPT);
-
-                        $newId = pg_run('admin', static function (PDO $adminPdo) use ($userId, $username, $hash, $fullName, $email, $role): int {
-                            $adminPdo->beginTransaction();
-                            try {
-                                $st = $adminPdo->prepare(
-                                    'CALL agapbayan.sp_create_user(?::integer, ?::text, ?::text, ?::text, ?::text, ?::text, NULL::integer)'
-                                );
-                                $st->execute([$userId, $username, $hash, $fullName, $email, $role]);
-                                $id = (int) $st->fetchColumn();
-                                $adminPdo->commit();
-                                return $id;
-                            } catch (Throwable $e) {
-                                if ($adminPdo->inTransaction()) {
-                                    $adminPdo->rollBack();
-                                }
-                                throw $e;
-                            }
-                        });
-
-                        $_SESSION['managed_users'][] = [
-                            'name'    => $fullName,
-                            'email'   => $email,
-                            'role'    => $role,
-                            'created' => date('M d, Y'),
-                        ];
-                        $postedStaff = [];
-                        $success = 'User account created successfully' . ($newId > 0 ? " (User #$newId)." : '.');
-                    } catch (PDOException $e) {
-                        $state = (string) ($e->errorInfo[0] ?? $e->getCode());
-                        error_log("settings.php create_user SQLSTATE $state: " . $e->getMessage());
-                        $error = match ($state) {
-                            '23505' => 'An account with that username or email already exists.',
-                            '42501' => 'The database refused this action for your account.',
-                            default => 'Unable to create user account. Please try again.',
-                        };
-                    } catch (Throwable $e) {
-                        error_log('settings.php create_user error: ' . $e->getMessage());
-                        $error = 'Unable to create user account right now.';
-                    }
-                }
-            }
-        }
-
-        /* ======================================
-           2. UPDATE PROFILE (SETTINGS > DETAILS)
-        ====================================== */
-        elseif ($action === 'update_profile') {
+        if ($action === 'update_profile') {
             $activeTab = 'details';
 
             $name = trim((string) ($_POST['name'] ?? ''));
@@ -200,15 +98,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
                 $error = 'Please enter a valid email address.';
             } else {
-                $error = 'Profile updates are not yet enabled in the current database schema (missing sp_update_staff_profile).';
+                try {
+                    // Runs as the staff member's own DB role; the procedure edits only p_actor's row.
+                    pg_write((string) $sessionUser['role'], static function (PDO $db) use ($userId, $name, $email): void {
+                        $st = $db->prepare('CALL sp_update_staff_profile(?::integer, ?::text, ?::text)');
+                        $st->execute([(string) $userId, $name, $email]);
+                        $st->closeCursor();
+                    });
+
+                    $_SESSION['user']['name']      = $name;
+                    $_SESSION['user']['full_name'] = $name;
+                    $_SESSION['user']['email']     = $email;
+                    $success = 'Your profile was updated.';
+                } catch (Throwable $e) {
+                    error_log('settings.php profile update failed: ' . $e->getMessage());
+                    $error = ($e instanceof PDOException && $e->getCode() === '23505')
+                        ? 'That email address is already used by another account.'
+                        : 'Unable to update your profile right now. Please try again.';
+                }
             }
         }
 
         /* ======================================
-           3. CHANGE PASSWORD (SETTINGS > SECURITY)
+           2. CHANGE PASSWORD (SETTINGS > SECURITY)
         ====================================== */
         elseif ($action === 'change_password') {
-            $activeTab = 'details';
+            $activeTab = 'security';
 
             $currentPassword = $_POST['current_password'] ?? '';
             $newPassword = $_POST['new_password'] ?? '';
@@ -234,28 +149,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 try {
                     $verified = false;
 
-                    if (!empty($user['email'])) {
-                        $checkStmt = $pdo->prepare("
-                            SELECT id, password_hash FROM public.get_login_account(CAST(? AS VARCHAR))
-                        ");
-                        $checkStmt->execute([$user['email']]);
+                    $loginKey = (string) ($sessionUser['username'] ?? $user['email'] ?? '');
+                    $hash     = '';
+
+                    if ($loginKey !== '') {
+                        $checkStmt = $pdo->prepare(
+                            'SELECT user_id, password_hash, is_active FROM agapbayan.fn_auth_get_user(CAST(? AS TEXT))'
+                        );
+                        $checkStmt->execute([$loginKey]);
                         $passwordData = $checkStmt->fetch(PDO::FETCH_ASSOC);
 
-                        $accountId = (int) ($passwordData['id'] ?? ($passwordData['user_id'] ?? 0));
+                        $accountId = (int) ($passwordData['user_id'] ?? 0);
 
-                        if ($passwordData && $accountId === $userId && !empty($passwordData['password_hash'])) {
+                        if ($passwordData && $accountId === $userId && !empty($passwordData['is_active']) && !empty($passwordData['password_hash'])) {
                             if (!password_verify($currentPassword, $passwordData['password_hash'])) {
                                 $error = 'Your current password is incorrect.';
                             } elseif (password_verify($newPassword, $passwordData['password_hash'])) {
                                 $error = 'Your new password must be different from your current password.';
                             } else {
                                 $verified = true;
+                                $hash     = (string) $passwordData['password_hash'];
                             }
                         }
                     }
 
                     if (!$error && $verified) {
-                        $error = 'Password updates are not yet enabled in the current database schema (missing sp_change_staff_password).';
+                        $newHash = password_hash($newPassword, PASSWORD_DEFAULT);
+                        pg_write((string) $sessionUser['role'], static function (PDO $db) use ($userId, $hash, $newHash): void {
+                            $st = $db->prepare('CALL sp_change_staff_password(?::integer, ?::text, ?::text)');
+                            $st->execute([(string) $userId, $hash, $newHash]);
+                            $st->closeCursor();
+                        });
+                        session_regenerate_id(true);
+                        $success = 'Your password was changed.';
                     } elseif (!$error) {
                         $error = 'Unable to verify your current password.';
                     }
@@ -280,131 +206,13 @@ $sessionUser = current_user() ?? [];
 $user = agap_settings_load_user($userId, $sessionUser);
 
 $roleName = ucwords(str_replace('_', ' ', (string) ($user['role'] ?? 'staff')));
-$systemUsers = $_SESSION['managed_users'] ?? [];
 
 /* ==========================================
    HEADER
 ========================================== */
 
-render_header($activeTab === 'users' ? 'User Management' : 'Settings');
+render_header('My Profile');
 ?>
-
-<style>
-.um-wrap { display: grid; gap: 18px; }
-.um-banner {
-    background: linear-gradient(90deg, #ffffff 0%, #eef5ef 100%);
-    border: 1px solid #dfe7e1;
-    border-radius: 14px;
-    padding: 24px 28px;
-}
-.um-eyebrow {
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: .08em;
-    color: #5b6d63;
-    text-transform: uppercase;
-    margin-bottom: 6px;
-}
-.um-banner h1 {
-    margin: 0 0 6px;
-    font-size: 28px;
-    color: #16231d;
-}
-.um-banner p {
-    margin: 0;
-    color: #63736a;
-    font-size: 14px;
-}
-.um-card {
-    background: #fff;
-    border: 1px solid #e1e8e3;
-    border-radius: 14px;
-    padding: 24px 28px;
-}
-.um-card h2 {
-    margin: 0 0 4px;
-    font-size: 18px;
-    color: #182620;
-}
-.um-sub {
-    margin: 0 0 20px;
-    color: #6c7c73;
-    font-size: 13px;
-}
-.um-form-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px 24px;
-}
-.um-field {
-    display: grid;
-    gap: 7px;
-}
-.um-field label {
-    font-size: 13px;
-    font-weight: 700;
-    color: #213029;
-}
-.um-field input,
-.um-field select {
-    height: 42px;
-    padding: 0 12px;
-    border: 1px solid #d5dfd8;
-    border-radius: 8px;
-    font: inherit;
-    font-size: 13px;
-    color: #1e2c25;
-    background: #fff;
-}
-.um-submit {
-    margin-top: 20px;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    height: 38px;
-    padding: 0 16px;
-    border: none;
-    border-radius: 8px;
-    background: #1d4d3b;
-    color: #fff;
-    font-weight: 600;
-    font-size: 13px;
-    cursor: pointer;
-}
-.um-submit:hover { background: #163b2d; }
-.um-table-wrap { overflow-x: auto; }
-.um-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-}
-.um-table th {
-    text-align: left;
-    font-size: 11px;
-    letter-spacing: .06em;
-    text-transform: uppercase;
-    color: #6c7c73;
-    padding: 12px 14px;
-    border-bottom: 1px solid #e7ece8;
-}
-.um-table td {
-    padding: 15px 14px;
-    border-bottom: 1px solid #eef2ef;
-    color: #24332c;
-}
-.um-role-badge {
-    display: inline-block;
-    padding: 3px 9px;
-    border-radius: 6px;
-    background: #eff3f0;
-    color: #36473e;
-    font-size: 12px;
-    font-weight: 600;
-}
-@media (max-width: 760px) {
-    .um-form-grid { grid-template-columns: 1fr; }
-}
-</style>
 
 <div class="settings-page">
 
@@ -423,136 +231,23 @@ render_header($activeTab === 'users' ? 'User Management' : 'Settings');
         </div>
     <?php endif; ?>
 
-    <?php if ($activeTab === 'users' && $isAdmin): ?>
-
-        <!-- ==========================================
-             VIEW 1: USER MANAGEMENT (settings.php?tab=users)
-        ========================================== -->
-        <div class="um-wrap">
-            <section class="um-banner">
-                <div class="um-eyebrow">ACCESS CONTROL</div>
-                <h1>User management</h1>
-                <p>Manage accounts authorized to access the administrative system.</p>
-            </section>
-
-            <section class="um-card">
-                <h2>Add new user</h2>
-                <p class="um-sub">Create an account with system access.</p>
-
-                <form method="POST" action="settings.php?tab=users" autocomplete="off">
-                    <input type="hidden" name="csrf_token" value="<?= agap_settings_escape($_SESSION['settings_csrf']) ?>">
-                    <input type="hidden" name="action" value="create_user">
-
-                    <div class="um-form-grid">
-                        <div class="um-field">
-                            <label for="umFullName">Full Name</label>
-                            <input
-                                type="text"
-                                id="umFullName"
-                                name="full_name"
-                                placeholder="Enter full name"
-                                value="<?= agap_settings_escape($postedStaff['full_name'] ?? '') ?>"
-                                required
-                            >
-                        </div>
-
-                        <div class="um-field">
-                            <label for="umEmail">Email Address</label>
-                            <input
-                                type="email"
-                                id="umEmail"
-                                name="email"
-                                placeholder="Enter email address"
-                                value="<?= agap_settings_escape($postedStaff['email'] ?? '') ?>"
-                                required
-                            >
-                        </div>
-
-                        <div class="um-field">
-                            <label for="umPassword">Password</label>
-                            <input class="form-control"
-                                type="password"
-                                id="umPassword"
-                                name="password"
-                                placeholder="At least 8 characters"
-                                minlength="8"
-                                maxlength="72"
-                                autocomplete="new-password"
-                                required
-                            >
-                        </div>
-
-                        <div class="um-field">
-                            <label for="umRole">User Role</label>
-                            <select class="form-select" id="umRole" name="role" required>
-                                <option value="" disabled <?= empty($postedStaff['role']) ? 'selected' : '' ?>>Select role</option>
-                                <option value="health_worker" <?= ($postedStaff['role'] ?? '') === 'health_worker' ? 'selected' : '' ?>>Health Worker</option>
-                                <option value="admin" <?= ($postedStaff['role'] ?? '') === 'admin' ? 'selected' : '' ?>>Admin</option>
-                            </select>
-                        </div>
-                    </div>
-
-                    <button type="submit" class="um-submit">
-                        <i class="fa-solid fa-user-plus"></i>
-                        <span>Create User</span>
-                    </button>
-                </form>
-            </section>
-
-            <section class="um-card">
-                <h2>System accounts</h2>
-                <p class="um-sub">Authorized users</p>
-
-                <div class="um-table-wrap">
-                    <table class="um-table table">
-                        <thead>
-                            <tr>
-                                <th>NAME</th>
-                                <th>EMAIL</th>
-                                <th>ROLE</th>
-                                <th>CREATED</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <?php if (!$systemUsers): ?>
-                                <tr><td colspan="4">No system accounts found.</td></tr>
-                            <?php else: ?>
-                                <?php foreach ($systemUsers as $u): ?>
-                                    <tr>
-                                        <td><strong><?= agap_settings_escape($u['name'] ?? '') ?></strong></td>
-                                        <td><?= agap_settings_escape($u['email'] ?? '') ?></td>
-                                        <td><span class="um-role-badge"><?= agap_settings_escape($u['role'] ?? '') ?></span></td>
-                                        <td><?= agap_settings_escape($u['created'] ?? '') ?></td>
-                                    </tr>
-                                <?php endforeach; ?>
-                            <?php endif; ?>
-                        </tbody>
-                    </table>
-                </div>
-            </section>
-        </div>
-
-    <?php else: ?>
 
         <!-- ==========================================
              VIEW 2: SETTINGS (settings.php?tab=details)
         ========================================== -->
         <nav class="settings-tabs" aria-label="Settings sections">
-            <a href="settings.php?tab=details" class="settings-tab active" id="detailsTab">
+            <a href="settings.php?tab=details" class="settings-tab <?= $activeTab === 'details' ? 'active' : '' ?>" id="detailsTab"<?= $activeTab === 'details' ? ' aria-current="page"' : '' ?>>
                 <i class="fa-regular fa-id-card"></i>
                 <span>Details</span>
             </a>
 
-            <button
-                type="button"
-                class="settings-tab"
-                id="openSecurityModal"
-            >
+            <a href="settings.php?tab=security" class="settings-tab <?= $activeTab === 'security' ? 'active' : '' ?>" id="securityTab"<?= $activeTab === 'security' ? ' aria-current="page"' : '' ?>>
                 <i class="fa-solid fa-shield-halved"></i>
                 <span>Security</span>
-            </button>
+            </a>
         </nav>
 
+        <?php if ($activeTab === 'details'): ?>
         <section class="settings-panel" id="details">
             <div class="settings-panel-heading">
                 <div>
@@ -642,161 +337,82 @@ render_header($activeTab === 'users' ? 'User Management' : 'Settings');
                 </div>
             </form>
         </section>
+        <?php else: ?>
+        <!-- SECURITY PANEL -->
+        <section class="settings-panel" id="security">
+            <div class="settings-panel-heading">
+                <div>
+                    <h2>Password &amp; Security</h2>
+                    <p>Update your account password securely.</p>
+                </div>
+            </div>
 
-        <!-- SECURITY MODAL -->
-        <div
-            class="settings-modal-overlay"
-            id="securityModal"
-            aria-hidden="true"
-        >
-            <div
-                class="settings-modal"
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="securityModalTitle"
-            >
-                <div class="settings-modal-header">
-                    <div>
-                        <h2 id="securityModalTitle">Password &amp; Security</h2>
-                        <p>Update your account password securely.</p>
+            <form method="POST" action="settings.php?tab=security" id="passwordForm" class="settings-main-form">
+                <input type="hidden" name="csrf_token" value="<?= agap_settings_escape($_SESSION['settings_csrf']) ?>">
+                <input type="hidden" name="action" value="change_password">
+
+                <div class="settings-field-row">
+                    <div class="settings-field-description">
+                        <label for="currentPassword">Current Password</label>
+                        <p>Enter the password you use to sign in now.</p>
                     </div>
-
-                    <button
-                        type="button"
-                        class="settings-modal-close"
-                        id="closeSecurityModal"
-                        aria-label="Close"
-                    >
-                        <i class="fa-solid fa-xmark"></i>
-                    </button>
+                    <div class="settings-field-control">
+                        <input type="password" class="settings-input" id="currentPassword" name="current_password" autocomplete="current-password" required>
+                    </div>
                 </div>
 
-                <form method="POST" action="settings.php?tab=details" class="settings-main-form">
-                    <input
-                        type="hidden"
-                        name="csrf_token"
-                        value="<?= agap_settings_escape($_SESSION['settings_csrf']) ?>"
-                    >
-                    <input type="hidden" name="action" value="change_password">
-
-                    <div class="settings-modal-body">
-                        <div class="settings-password-field">
-                            <label for="currentPassword">Current Password</label>
-                            <input
-                                type="password"
-                                class="settings-input"
-                                id="currentPassword"
-                                name="current_password"
-                                autocomplete="current-password"
-                                required
-                            >
-                        </div>
-
-                        <div class="settings-password-field">
-                            <label for="newPassword">New Password</label>
-                            <input
-                                type="password"
-                                class="settings-input"
-                                id="newPassword"
-                                name="new_password"
-                                minlength="8"
-                                autocomplete="new-password"
-                                required
-                            >
-                            <small>Use at least 8 characters.</small>
-                        </div>
-
-                        <div class="settings-password-field">
-                            <label for="confirmPassword">Confirm New Password</label>
-                            <input
-                                type="password"
-                                class="settings-input"
-                                id="confirmPassword"
-                                name="confirm_password"
-                                minlength="8"
-                                autocomplete="new-password"
-                                required
-                            >
-                        </div>
+                <div class="settings-field-row">
+                    <div class="settings-field-description">
+                        <label for="newPassword">New Password</label>
+                        <p>Use at least 8 characters.</p>
                     </div>
-
-                    <div class="settings-modal-footer">
-                        <button
-                            type="button"
-                            class="settings-cancel-button"
-                            id="cancelSecurityModal"
-                        >
-                            Cancel
-                        </button>
-
-                        <button type="submit" class="settings-save-button">
-                            <i class="fa-solid fa-lock"></i>
-                            Update Password
-                        </button>
+                    <div class="settings-field-control">
+                        <input type="password" class="settings-input" id="newPassword" name="new_password" minlength="8" maxlength="72" autocomplete="new-password" required>
                     </div>
-                </form>
-            </div>
-        </div>
+                </div>
 
-    <?php endif; ?>
+                <div class="settings-field-row">
+                    <div class="settings-field-description">
+                        <label for="confirmPassword">Confirm New Password</label>
+                        <p>Type the new password again to confirm.</p>
+                    </div>
+                    <div class="settings-field-control">
+                        <input type="password" class="settings-input" id="confirmPassword" name="confirm_password" minlength="8" maxlength="72" autocomplete="new-password" required>
+                    </div>
+                </div>
+
+                <div class="settings-form-footer">
+                    <span class="settings-save-note">
+                        <i class="fa-solid fa-lock"></i>
+                        Your password is stored securely and never shown.
+                    </span>
+
+                    <button type="submit" class="settings-save-button">
+                        <i class="fa-solid fa-lock"></i>
+                        Update Password
+                    </button>
+                </div>
+            </form>
+        </section>
+        <?php endif; ?>
+
 </div>
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-    const tabs = document.querySelectorAll('.settings-tabs .settings-tab');
-    tabs.forEach(function (tab) {
-        tab.addEventListener('click', function () {
-            tabs.forEach(function (item) {
-                item.classList.remove('active');
-            });
-            this.classList.add('active');
-        });
-    });
-
-    const securityModal = document.getElementById('securityModal');
-    const openSecurity = document.getElementById('openSecurityModal');
-    const closeSecurity = document.getElementById('closeSecurityModal');
-    const cancelSecurity = document.getElementById('cancelSecurityModal');
-
-    function openSecurityPopup() {
-        if (!securityModal) {
-            return;
-        }
-        securityModal.classList.add('show');
-        securityModal.setAttribute('aria-hidden', 'false');
-        document.body.style.overflow = 'hidden';
-    }
-
-    function closeSecurityPopup() {
-        if (!securityModal) {
-            return;
-        }
-        securityModal.classList.remove('show');
-        securityModal.setAttribute('aria-hidden', 'true');
-        document.body.style.overflow = '';
-    }
-
-    if (openSecurity) {
-        openSecurity.addEventListener('click', openSecurityPopup);
-    }
-    if (closeSecurity) {
-        closeSecurity.addEventListener('click', closeSecurityPopup);
-    }
-    if (cancelSecurity) {
-        cancelSecurity.addEventListener('click', closeSecurityPopup);
-    }
-    if (securityModal) {
-        securityModal.addEventListener('click', function (event) {
-            if (event.target === securityModal) {
-                closeSecurityPopup();
-            }
-        });
-    }
-    document.addEventListener('keydown', function (event) {
-        if (event.key === 'Escape') {
-            closeSecurityPopup();
+    const pw = document.getElementById('passwordForm');
+    if (!pw) return;
+    const next = document.getElementById('newPassword');
+    const confirm = document.getElementById('confirmPassword');
+    pw.addEventListener('submit', function (event) {
+        confirm.setCustomValidity('');
+        if (next.value !== confirm.value) {
+            confirm.setCustomValidity('The new password confirmation does not match.');
+            confirm.reportValidity();
+            event.preventDefault();
         }
     });
+    confirm.addEventListener('input', function () { confirm.setCustomValidity(''); });
 });
 </script>
 

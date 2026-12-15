@@ -253,7 +253,7 @@ $pageTitles = [
 <div class="g-topbar">
     <div class="g-topbar-inner">
         <span><i class="fa-solid fa-location-dot"></i> Barangay San Francisco, Santo Tomas, Batangas</span>
-        <span><i class="fa-solid fa-shield-halved"></i> Guest Access</span>
+        <span><i class="fa-solid fa-circle-info"></i> Public information &mdash; no account needed</span>
     </div>
 </div>
 
@@ -276,9 +276,9 @@ $pageTitles = [
                 <a href="guest.php?page=support" class="g-link <?= in_array($page, ['support', 'faq', 'contact', 'report', 'track'], true) ? 'active' : '' ?>">Support</a>
             </nav>
 
-            <a href="login.php?staff=1" class="g-exit-btn">
+            <a href="login.php?staff=1" class="g-exit-btn" title="For barangay health staff only">
                 <i class="fa-solid fa-arrow-right-from-bracket"></i>
-                <span>Exit Guest</span>
+                <span>Staff Login</span>
             </a>
         </div>
     </div>
@@ -373,7 +373,7 @@ $pageTitles = [
             <a href="guest.php?page=report" class="g-resource-card">
                 <span class="g-icon-badge tool-icon"><i class="fa-solid fa-clipboard-list"></i></span>
                 <h3>Report a Concern</h3>
-                <p>Non-emergency concerns and how to reach us</p>
+                <p>How to reach the health center (online form coming soon)</p>
                 <span class="g-explore-link resource-open">Explore <i class="fa-solid fa-arrow-right"></i></span>
             </a>
 
@@ -415,8 +415,8 @@ $pageTitles = [
             </div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
                 
-                <input class="form-control" type="search" id="guestSvcSearch" placeholder="Search services..." style="padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;">
-                <select class="form-select" id="guestSvcStatus" style="padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;">
+                <input class="form-control" type="search" id="guestSvcSearch" aria-label="Search services" placeholder="Search services, e.g. immunization" style="padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;">
+                <select class="form-select" id="guestSvcStatus" aria-label="Filter by category" style="padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;">
                     <option value="">All categories</option>
                     <?php foreach (array_unique(array_column($services, 'category')) as $cat): ?>
                         <option value="<?= g_escape($cat) ?>"><?= g_escape($cat) ?></option>
@@ -540,7 +540,7 @@ $pageTitles = [
             
         </div>
 
-        <div class="v3-notice" role="status">Online reporting is not available yet. This is a form preview only. Do not enter personal information. Please visit the health center to report a concern.</div>
+        <div class="v3-notice" role="status"><strong>Online reporting is not open yet.</strong> To report a concern today, please visit the health center or see <a href="guest.php?page=contact">Contact &amp; Location</a>. The form below is a preview only.</div>
         <section class="g-card v3-report">
           <div class="v3-heading"><i class="fa-solid fa-clipboard-list"></i><div><h3>Community Concern Details</h3><p>Preview of the required information.</p></div></div>
           <fieldset disabled><legend><i class="fa-solid fa-user-shield"></i> Reporter Information</legend>

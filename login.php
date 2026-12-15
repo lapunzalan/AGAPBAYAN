@@ -520,8 +520,8 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
 
             <header class="form-heading">
                 <p class="form-kicker">Barangay San Francisco Health Center</p>
-                <h2 id="loginTitle">Welcome back!</h2>
-                <p>Sign in with your authorized AGAPBAYAN account.</p>
+                <h2 id="loginTitle">Staff sign in</h2>
+                <p>For barangay health workers and administrators. <strong>Residents do not need an account</strong> &mdash; use the button below.</p>
             </header>
 
             <?php if ($error !== ''): ?>
@@ -567,7 +567,7 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
                 <input type="hidden" name="action" value="guest">
                 <button class="guest-button" type="submit">
                     <i class="fa-regular fa-eye"></i>
-                    <span>Continue as Guest</span>
+                    <span>I'm a resident &mdash; view public information</span>
                 </button>
             </form>
 

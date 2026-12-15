@@ -1,86 +1,54 @@
-# AGAPBAYAN PostgreSQL Database Kit
+# AGAPBAYAN
 
-Barangay San Francisco, Santo Tomas, Batangas · PostgreSQL 14+ (tested on 16.16)
+Barangay health information and resource management system for Barangay San
+Francisco, Santo Tomas, Batangas.
 
-## Run order (fresh server)
+## Requirements
 
-```powershell
-cd path\to\agapbayan_db
-psql -U postgres -f 01_roles.sql                  # roles + database + schema (uses \connect, run with psql)
-psql -U postgres -d agapbayan -f 02_schema.sql
-psql -U postgres -d agapbayan -f 03_seed_1m.sql   # ~1M rows, 1-3 min
-psql -U postgres -d agapbayan -f 04_indexes.sql   # indexes + EXPLAIN (ANALYZE, BUFFERS)
-psql -U postgres -d agapbayan -f 05_functions.sql
-psql -U postgres -d agapbayan -f 06_procedures.sql
-psql -U postgres -d agapbayan -f 07_triggers.sql  # includes a rolled-back live demo
-# then follow 08_ha_failover_guide.md
-```
+- PHP 8.1+ with PDO PostgreSQL enabled
+- PostgreSQL
+- Apache (XAMPP is recommended for local PHP hosting)
+- Internet access for the configured Chart.js, font, and icon CDNs
 
-All scripts are idempotent (safe to re-run). Verified end-to-end on a clean PostgreSQL 16: 1,000,000
-`health_reports`, 0 orphan rows, 0 stock mismatches, all trigger/permission demos behave as described.
+## PostgreSQL setup
 
-**Before production:** replace every `CHANGE_ME_*` password in `01_roles.sql` and change the seed staff
-password (`ChangeMe!2026`) for `admin` and `bhw_*` accounts.
+1. Place the project under `C:\xampp\htdocs\` and configure Apache.
+2. Create the database objects by running `database.sql` once as a PostgreSQL
+   superuser (idempotent, safe to re-run):
 
-## Roles → who connects as what
+       psql -U postgres -f database.sql                 # structure only
+       psql -U postgres -v load_seed=1 -f database.sql  # + demo data (needs seed.sql)
 
-| DB role | PHP purpose | Can do |
-|---|---|---|
-| `agap_auth` | `login.php` | `fn_auth_get_user`, `sp_record_login` only |
-| `agap_resident_auth` | resident portal | `fn_resident_login_lookup`, `fn_public_announcements` |
-| `agap_guest` | `guest.php`, `index.php` | public announcements, services list, purok summary |
-| `agap_health_worker` | reports, inventory, community | search/read functions + create/update procedures |
-| `agap_admin` | `admin.php` | everything incl. deletes and audit trail |
-| `replicator` | standby server | replication only |
-| `agap_owner` | (NOLOGIN) | owns all objects; SECURITY DEFINER routines run as this role |
+   Replace every `CHANGE_ME_*` password in Part 1 before production. Existing
+   databases created from an older `database.sql` should also run
+   `001_staff_profile_password.sql` (adds `sp_update_staff_profile`,
+   `sp_change_staff_password` and a unique index on staff email).
+3. Store connection details outside the web root in
+   `C:\xampp\agapbayan-private\database_credentials.php` (three folders above
+   `includes/`), or point the `AGAP_DB_CONFIG` environment variable at another
+   path. The file must return an array with a callable `connect` entry that
+   builds a PDO connection for a given PostgreSQL login role (`agap_auth`,
+   `agap_admin`, `agap_health_worker`, `agap_guest`, `agap_resident_auth`).
+4. Open the project at `http://localhost/AGAPBAYAN-PostgreSQL-test/`.
 
-No app role has table privileges. All access goes through functions/procedures.
+`database.sql` is the PostgreSQL script. Do not import any legacy MySQL `database/schema.sql` into PostgreSQL.
 
-## Rubric Verification Checklist
+## Features
 
-> You didn't include the rubric's point weights, so I mapped the **7 criteria to the 7 numbered SQL scripts**
-> (01–07). Script 08 supports the replication role in criterion 1 and the HA requirement.
-> Fill in your instructor's actual points in the last column.
+- PostgreSQL-backed staff login with role-specific database connections
+- Staff dashboard, health reports, and inventory
+- Health service and announcement management
+- Admin-only staff account management
+- Guest services, announcements, purok summary, and a read-only resident
+  record check (the public pages perform no writes)
 
-| # | Criterion | Script | Evidence in the script | Points |
-|---|---|---|---|---|
-| 1 | Roles & security (least privilege) | `01_roles.sql` (+ grants in 05/06/07) | 5 app roles + `replicator` (REPLICATION) + NOLOGIN owner; `REVOKE ... FROM PUBLIC` on database/schema/tables/functions; per-role `GRANT EXECUTE`; timeouts; placeholder passwords flagged; denial tests pass | __ |
-| 2 | Schema & constraints | `02_schema.sql` | 9 normalized tables, PK/FK (RESTRICT / SET NULL), ~50 CHECK constraints, defaults, timestamps, identity columns, unique indexes | __ |
-| 3 | 1M+ rows via `generate_series()` | `03_seed_1m.sql` | 1,000,000 `health_reports` + 300,030 `inventory_transactions`, FKs sampled from real parents, varied status/date/quantity, orphan check = 0 | __ |
-| 4 | Indexes & query optimization | `04_indexes.sql` | B-tree composite, partial (`idx_hr_open_queue`, `idx_items_low_stock`), covering `INCLUDE`, expression + GIN trigram, jsonb GIN; 8 `EXPLAIN (ANALYZE, BUFFERS)` queries + drop-index before/after demo (rolled back) | __ |
-| 5 | Functions for retrieval/reporting | `05_functions.sql` | 17 `RETURNS TABLE`/scalar functions: search, filters, dashboard, purok summary, monthly stats, inventory stock check, audit trail | __ |
-| 6 | Procedures for create/update/delete | `06_procedures.sql` | 22 `CALL`able procedures, `RAISE EXCEPTION` validation, `EXCEPTION` handling, role checks, all-or-nothing behaviour, INOUT ids | __ |
-| 7 | Triggers for automation | `07_triggers.sql` | audit log on 8 tables, append-only audit, stock auto-update + negative/expired protection, status workflow + `completed_at`, `updated_at`, low-stock `NOTIFY`; live demo shows before/after values | __ |
-| + | HA / failover | `08_ha_failover_guide.md` | `postgresql.conf`, `pg_hba.conf`, `pg_basebackup -R`, `standby.signal`, slots, monitoring SQL, crash simulation, promotion, PHP target switch, recovery via `pg_rewind` | __ |
+## Operational notes
 
-## Placeholder names to match against the PHP codebase
-
-I only had the file *list* of your repo (not the PHP source), so the routine names below are my choices.
-`api.php`, `health-reports.php`, `inventory.php`, `community.php`, `admin.php`, `login.php`, `guest.php`
-probably contain inline SQL today; either rename the routines to match, or change the PHP to call these.
-
-**Functions** (`SELECT * FROM fn_...(...)`)
-`fn_auth_get_user`, `fn_resident_login_lookup`, `fn_search_residents`, `fn_search_health_reports`,
-`fn_count_health_reports`, `fn_get_health_report`, `fn_dashboard_summary`, `fn_purok_summary`,
-`fn_monthly_report_stats`, `fn_service_utilization`, `fn_inventory_stock_check`, `fn_is_stock_sufficient`,
-`fn_inventory_item_history`, `fn_list_services`, `fn_public_announcements`, `fn_list_announcements_admin`,
-`fn_audit_trail`
-
-**Procedures** (`CALL sp_...(...)`)
-`sp_record_login`, `sp_create_user`, `sp_create_resident`, `sp_deactivate_resident`,
-`sp_create_health_report`, `sp_update_health_report`, `sp_delete_health_report`,
-`sp_create_service`, `sp_update_service`, `sp_delete_service`,
-`sp_create_announcement`, `sp_update_announcement`, `sp_delete_announcement`,
-`sp_create_inventory_item`, `sp_update_inventory_item`, `sp_delete_inventory_item`,
-`sp_create_inventory_txn`, `sp_update_inventory_txn`, `sp_delete_inventory_txn`
-
-### PHP integration notes
-* Connect with a **different DB role per purpose** (see table above) using the credentials in
-  `C:\xampp\agapbayan-private\database_credentials.php`.
-* Pass `NULL` for INOUT params with a type: `CALL sp_create_health_report(..., NULL::bigint)`; the new id comes
-  back as a one-row result (`$stmt->fetch()['p_report_id']`).
-* Always pass `p_actor` = the logged-in user's `user_id` from the session; it drives role checks and the audit trail.
-* Direct `SELECT ... FROM health_reports` from PHP will now fail with *permission denied*. That is intentional;
-  switch those queries to the functions.
-* Seed passwords are bcrypt (`$2a$10$...`); PHP `password_verify()` accepts them. New users: use
-  `password_hash()` and `sp_create_user`.
+- Demonstration records are not a substitute for approved public-health data.
+- Restrict resident and health-related records to authorized personnel.
+- Change any sample/default credentials before deployment; do not use demo
+  credentials in production.
+- Apply appropriate privacy safeguards, backups, and access controls and
+  comply with the Data Privacy Act of 2012 and applicable DOH/LGU requirements.
+- This system does not diagnose, prescribe, or replace professional medical
+  advice.

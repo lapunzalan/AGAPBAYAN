@@ -28,7 +28,11 @@ const AGAP_PG_ROLE_MAP = [
     'admin'         => 'agap_admin',
 ];
 
-/** Loads the config OUTSIDE the web root (override with the AGAP_DB_CONFIG environment variable). */
+/**
+ * Loads the config OUTSIDE the web root (override with the AGAP_DB_CONFIG environment variable).
+ * Default: <xampp>/agapbayan-private/ , i.e. three levels above includes/
+ * (C:\xampp\htdocs\AGAPBAYAN-PostgreSQL-test\includes -> C:\xampp).
+ */
 function pg_config(): array
 {
     static $config = null;
@@ -36,9 +40,15 @@ function pg_config(): array
         return $config;
     }
 
-    $credPath = getenv('AGAP_DB_CONFIG') ?: dirname(__DIR__, 4) . '/agapbayan-private/database_credentials.php';    
-    if (!is_file($credPath) || !is_readable($credPath)) {
-        throw new RuntimeException('Database configuration file is not available.');
+    $credPath = getenv('AGAP_DB_CONFIG') ?: '';
+    if ($credPath === '') {
+        foreach ([4, 3] as $levels) {      // 4 = C:\xampp (nested project folder), 3 = flat layout
+            $candidate = dirname(__DIR__, $levels) . '/agapbayan-private/database_credentials.php';
+            if (is_file($candidate)) {
+                $credPath = $candidate;
+                break;
+            }
+        }
     }
 
     $loaded = require $credPath;
@@ -135,6 +145,38 @@ function pg_run(string $role, callable $fn): mixed
     }
 }
 
+/**
+ * Runs $fn(PDO) as an application role inside ONE transaction (all-or-nothing).
+ * Retried once on a fresh connection ONLY when the error proves nothing was committed
+ * (cannot connect / standby is read-only / server not ready), so a failover never
+ * causes a double write. Use for stored-procedure calls (CALL sp_*).
+ */
+function pg_write(string $role, callable $fn): mixed
+{
+    for ($attempt = 0; ; $attempt++) {
+        $pdo = null;
+        try {
+            $pdo = pg_db($role, $attempt > 0);
+            $pdo->beginTransaction();
+            $result = $fn($pdo);
+            $pdo->commit();
+            return $result;
+        } catch (Throwable $e) {
+            if ($pdo instanceof PDO && $pdo->inTransaction()) {
+                try { $pdo->rollBack(); } catch (Throwable) { /* connection already gone */ }
+            }
+            $retry = $e instanceof PDOException && (
+                in_array((string) $e->getCode(), ['25006', '57P03', '08001'], true)
+                || ($pdo === null && pg_is_transient($e)));
+            if ($attempt === 0 && $retry) {
+                usleep(750000);   // let the standby finish promotion, then reconnect to the new primary
+                continue;
+            }
+            throw $e;
+        }
+    }
+}
+
 /** pg_run() as the logged-in staff role ('admin' or 'health_worker'). */
 function staff_run(callable $fn): mixed
 {
@@ -194,17 +236,4 @@ function require_admin(): void
         http_response_code(403);
         exit('Access denied. Admin only.');
     }
-}
-
-/* ==========================================
-   3. LEGACY: INVENTORY EXPIRY ALERT CHECKER
-   The old version queried tables that no longer exist (inventory_batches,
-   notifications ...). Expiry status now comes from
-   agapbayan.fn_inventory_stock_check(); kept as a no-op so existing
-   callers do not fatally error.
-========================================== */
-
-function check_inventory_expiry_alerts(PDO $pdo): void
-{
-    // Intentionally empty. See fn_inventory_stock_check() (expiry_status / days_to_expiry).
 }

@@ -919,6 +919,25 @@ render_header('Health Reports');
     }
     .report-modal-error { color: #b42318; margin: 8px 0; }
     .hidden { display: none; }
+    /* Add-report modal (same look as the Add resident modal) */
+    .svc-modal { position:fixed; inset:0; margin:auto; width:min(680px,calc(100% - 28px)); max-height:calc(100dvh - 32px); padding:0; overflow:auto; border:1px solid #dce5dd; border-radius:18px; background:#fffefb; color:#26342f; box-shadow:0 24px 80px #142d2250; }
+    .svc-modal::backdrop { background:rgba(16,35,27,.58); backdrop-filter:blur(4px); }
+    .svc-modal-head { display:flex; align-items:center; gap:14px; padding:24px; background:#183c30; color:#fff; border-bottom:3px solid #dfba83; }
+    .svc-modal-head h2 { margin:0; font:800 21px/1.3 Manrope,sans-serif; }
+    .svc-modal-head p { margin:5px 0 0; color:#d1ded4; font-size:12px; }
+    .svc-modal-head .svc-close { margin-left:auto; flex:none; width:36px; height:36px; border:1px solid #ffffff55; border-radius:9px; color:#fff; background:#ffffff12; cursor:pointer; }
+    .svc-modal-body { padding:24px; }
+    .svc-modal .svc-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:0; }
+    .svc-modal .svc-fields label, .svc-modal .resident-picker { display:grid; gap:7px; min-width:0; font-weight:700; font-size:13px; align-content:start; }
+    .svc-modal .svc-fields label small, .svc-modal .resident-picker label small { font-weight:500; color:#66756e; }
+    .svc-modal .svc-fields input,.svc-modal .svc-fields select,.svc-modal .svc-fields textarea { width:100%; min-width:0; min-height:44px; padding:11px; border:1px solid #d5dfd6; border-radius:8px; background:#fff; color:#26342f; font:inherit; }
+    .svc-modal .svc-fields input[type="hidden"] { display:none; }
+    .svc-modal textarea { resize:vertical; }
+    .svc-modal .svc-wide { grid-column:1/-1; }
+    .svc-modal .resident-picker .picker-results { top:100%; margin-top:4px; }
+    .svc-modal-footer { display:flex; justify-content:flex-end; gap:10px; padding:16px 24px; border-top:1px solid #e3e7e2; background:#f7f8f4; }
+    .svc-modal-footer .btn { min-height:42px; padding:10px 18px; }
+    @media(max-width:540px) { .svc-modal .svc-fields { grid-template-columns:1fr; } .svc-modal-body,.svc-modal-head { padding:18px; } }
     @media (max-width: 1024px) {
         .report-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
         .report-filters .filter-actions { grid-column: 1 / -1; justify-content: flex-start; }
@@ -935,7 +954,7 @@ render_header('Health Reports');
         <p>Search, record, and update resident health reports.</p>
     </div>
     <?php if ($canUpdate): ?>
-        <button class="btn btn-primary" type="button" onclick="document.getElementById('reportForm').classList.toggle('hidden')">
+        <button class="btn btn-primary" type="button" id="reportAdd">
             <i class="fa-solid fa-plus"></i> New report
         </button>
     <?php endif; ?>
@@ -953,87 +972,92 @@ render_header('Health Reports');
 </div>
 
 <?php if ($canUpdate): ?>
-<div class="panel form-panel <?= $openForm ? '' : 'hidden' ?>" id="reportForm">
-    <h3>Record a health report</h3>
-    <form method="POST" class="form-grid" autocomplete="off">
+<dialog id="reportCreateModal" class="svc-modal" aria-labelledby="reportCreateTitle">
+    <div class="svc-modal-head">
+        <div><h2 id="reportCreateTitle">Record a health report</h2><p>Saved through the report procedure and audited automatically.</p></div>
+        <button type="button" class="svc-close" aria-label="Close" data-rpt-close><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <form method="POST" autocomplete="off">
         <input type="hidden" name="csrf_token" value="<?= hr_h($_SESSION['reports_csrf']) ?>">
         <input type="hidden" name="form_nonce" value="<?= hr_h($_SESSION['reports_nonce']) ?>">
         <input type="hidden" name="action" value="create_report">
+        <div class="svc-modal-body"><div class="svc-fields">
 
-        <div class="full-field resident-picker">
-            <label for="residentSearch">Resident <small>(type at least 2 letters)</small></label>
-            <input class="form-control" type="text" id="residentSearch" placeholder="Search resident name..." value="">
-            <input type="hidden" name="resident_id" id="residentId" value="<?= hr_h($old['resident_id'] ?? '') ?>">
-            <div class="picker-results hidden" id="residentResults"></div>
-            <small id="residentChosen"></small>
-        </div>
+            <div class="svc-wide resident-picker">
+                <label for="residentSearch">Resident <small>(type at least 2 letters)</small></label>
+                <input class="form-control" type="text" id="residentSearch" placeholder="Search resident name..." value="">
+                <input type="hidden" name="resident_id" id="residentId" value="<?= hr_h($old['resident_id'] ?? '') ?>">
+                <div class="picker-results hidden" id="residentResults"></div>
+                <small id="residentChosen"></small>
+            </div>
 
-        <div>
-            <label for="newService">Service</label>
-            <select class="form-select" name="service_id" id="newService" required>
-                <option value="">Select service</option>
-                <?php foreach ($activeServices as $sv): ?>
-                    <option value="<?= (int) $sv['id'] ?>" <?= (string) ($old['service_id'] ?? '') === (string) $sv['id'] ? 'selected' : '' ?>><?= hr_h($sv['name']) ?></option>
-                <?php endforeach; ?>
-            </select>
-        </div>
+            <label for="newService">Service
+                <select class="form-select" name="service_id" id="newService" required>
+                    <option value="">Select service</option>
+                    <?php foreach ($activeServices as $sv): ?>
+                        <option value="<?= (int) $sv['id'] ?>" <?= (string) ($old['service_id'] ?? '') === (string) $sv['id'] ? 'selected' : '' ?>><?= hr_h($sv['name']) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </label>
 
-        <div>
-            <label for="newVisitDate">Visit date</label>
-            <input type="date" name="visit_date" id="newVisitDate" max="<?= hr_h($today) ?>" value="<?= hr_h($old['visit_date'] ?? $today) ?>" required>
-        </div>
+            <label for="newVisitDate">Visit date
+                <input type="date" name="visit_date" id="newVisitDate" max="<?= hr_h($today) ?>" value="<?= hr_h($old['visit_date'] ?? $today) ?>" required>
+            </label>
 
-        <div>
-            <label for="newVisitType">Visit type</label>
-            <select class="form-select" name="visit_type" id="newVisitType">
-                <?php foreach (REPORT_VISIT_TYPES as $vt): ?>
-                    <option <?= ($old['visit_type'] ?? 'Walk-in') === $vt ? 'selected' : '' ?>><?= hr_h($vt) ?></option>
-                <?php endforeach; ?>
-            </select>
-        </div>
+            <label for="newVisitType">Visit type
+                <select class="form-select" name="visit_type" id="newVisitType">
+                    <?php foreach (REPORT_VISIT_TYPES as $vt): ?>
+                        <option <?= ($old['visit_type'] ?? 'Walk-in') === $vt ? 'selected' : '' ?>><?= hr_h($vt) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </label>
 
-        <div>
-            <label for="newStatus">Initial status</label>
-            <select class="form-select" name="status" id="newStatus">
-                <?php foreach (CREATE_STATUSES as $st): ?>
-                    <option <?= ($old['status'] ?? 'Pending') === $st ? 'selected' : '' ?>><?= hr_h($st) ?></option>
-                <?php endforeach; ?>
-            </select>
-        </div>
+            <label for="newStatus">Initial status
+                <select class="form-select" name="status" id="newStatus">
+                    <?php foreach (CREATE_STATUSES as $st): ?>
+                        <option <?= ($old['status'] ?? 'Pending') === $st ? 'selected' : '' ?>><?= hr_h($st) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </label>
 
-        <div class="full-field">
-            <label for="newComplaint">Chief complaint</label>
-            <textarea class="form-control" name="chief_complaint" id="newComplaint" rows="2" maxlength="2000" required><?= hr_h($old['chief_complaint'] ?? '') ?></textarea>
-        </div>
+            <label class="svc-wide" for="newComplaint">Chief complaint
+                <textarea class="form-control" name="chief_complaint" id="newComplaint" rows="2" maxlength="2000" required><?= hr_h($old['chief_complaint'] ?? '') ?></textarea>
+            </label>
 
-        <div class="full-field">
-            <label for="newDiagnosis">Diagnosis <small>(optional)</small></label>
-            <textarea class="form-control" name="diagnosis" id="newDiagnosis" rows="2" maxlength="2000"><?= hr_h($old['diagnosis'] ?? '') ?></textarea>
-        </div>
+            <label class="svc-wide" for="newDiagnosis">Diagnosis <small>(optional)</small>
+                <textarea class="form-control" name="diagnosis" id="newDiagnosis" rows="2" maxlength="2000"><?= hr_h($old['diagnosis'] ?? '') ?></textarea>
+            </label>
 
-        <div>
-            <label for="newTemp">Temperature (&deg;C)</label>
-            <input type="number" name="temperature_c" id="newTemp" step="0.1" min="30" max="45" value="<?= hr_h($old['temperature_c'] ?? '') ?>">
-        </div>
-        <div>
-            <label for="newSys">BP systolic</label>
-            <input type="number" name="bp_systolic" id="newSys" min="30" max="300" value="<?= hr_h($old['bp_systolic'] ?? '') ?>">
-        </div>
-        <div>
-            <label for="newDia">BP diastolic</label>
-            <input type="number" name="bp_diastolic" id="newDia" min="20" max="200" value="<?= hr_h($old['bp_diastolic'] ?? '') ?>">
-        </div>
+            <label for="newTemp">Temperature (&deg;C)
+                <input type="number" name="temperature_c" id="newTemp" step="0.1" min="30" max="45" value="<?= hr_h($old['temperature_c'] ?? '') ?>">
+            </label>
+            <label for="newSys">BP systolic
+                <input type="number" name="bp_systolic" id="newSys" min="30" max="300" value="<?= hr_h($old['bp_systolic'] ?? '') ?>">
+            </label>
+            <label for="newDia">BP diastolic
+                <input type="number" name="bp_diastolic" id="newDia" min="20" max="200" value="<?= hr_h($old['bp_diastolic'] ?? '') ?>">
+            </label>
 
-        <div class="full-field">
-            <label for="newRemarks">Remarks <small>(optional)</small></label>
-            <textarea class="form-control" name="remarks" id="newRemarks" rows="2" maxlength="2000"><?= hr_h($old['remarks'] ?? '') ?></textarea>
-        </div>
+            <label class="svc-wide" for="newRemarks">Remarks <small>(optional)</small>
+                <textarea class="form-control" name="remarks" id="newRemarks" rows="2" maxlength="2000"><?= hr_h($old['remarks'] ?? '') ?></textarea>
+            </label>
 
-        <div class="full-field">
+        </div></div>
+        <div class="svc-modal-footer">
+            <button type="button" class="btn btn-secondary" data-rpt-close>Cancel</button>
             <button type="submit" class="btn btn-primary" id="createSubmit">Save report</button>
         </div>
     </form>
-</div>
+</dialog>
+<script>
+(() => {
+    const modal = document.getElementById('reportCreateModal');
+    if (!modal) return;
+    document.getElementById('reportAdd')?.addEventListener('click', () => modal.showModal());
+    modal.querySelectorAll('[data-rpt-close]').forEach(b => b.addEventListener('click', () => modal.close()));
+    <?php if ($openForm): ?>modal.showModal();<?php endif; ?>
+})();
+</script>
 <?php endif; ?>
 
 <section class="panel card recent-reports-panel" id="recentSubmissions">

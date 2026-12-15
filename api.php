@@ -53,7 +53,7 @@ const API_CONSTRAINT_MESSAGES = [
     'ck_services_cat' => 'Service category is not valid.', 'ck_services_code' => 'Service code format is invalid.',
     'ck_users_username' => 'Username format is invalid.', 'ck_users_role' => 'Role is not valid.', 'ck_users_email' => 'Email address is invalid.',
     'uq_services_code' => 'A service with that code already exists.', 'uq_services_name' => 'A service with that name already exists.',
-    'uq_items_sku' => 'An inventory item with that SKU already exists.', 'uq_users_username_ci' => 'That username is already taken.',
+    'uq_items_sku' => 'An inventory item with that SKU already exists.', 'uq_users_username_ci' => 'That username is already taken.', 'uq_users_email_ci' => 'That email address is already used by another account.',
     'uq_puroks_name' => 'A purok with that name already exists.',
 ];
 
@@ -412,6 +412,14 @@ function api_last_audit_action(string $table, int $id): ?string
 ========================================================= */
 function api_notifications(array $p, string $db): array
 {
+    // The bell polls every minute per open tab: reuse the computed alert list for 30 s
+    // instead of hitting the 1M-row dashboard summary and the stock check each time.
+    $cache = $_SESSION['notif_cache'] ?? null;
+    if (is_array($cache) && ($cache['role'] ?? '') === $db && (int) ($cache['t'] ?? 0) > time() - 30) {
+        $alerts = $cache['alerts'];
+        return api_notifications_present($alerts);
+    }
+
     $alerts = [];
     $sum = api_rows($db, 'SELECT * FROM fn_dashboard_summary()')[0] ?? [];
     $items = api_rows($db, 'SELECT * FROM fn_inventory_stock_check(false, NULL::text)');
@@ -435,11 +443,16 @@ function api_notifications(array $p, string $db): array
         }
     }
     $alerts = array_slice($alerts, 0, 30);
+    $_SESSION['notif_cache'] = ['t' => time(), 'role' => $db, 'alerts' => $alerts];
+    return api_notifications_present($alerts);
+}
 
+/** Applies the per-session read/dismissed state to a fresh or cached alert list. */
+function api_notifications_present(array $alerts): array
+{
     $state = &$_SESSION['notif_state'];
     $state ??= ['read' => [], 'dismissed' => []];
     $_SESSION['notif_map'] = [];
-    $now = (new DateTimeImmutable('now', new DateTimeZone(API_TZ)))->format('M d, Y h:i A');
     $out = []; $unread = 0;
     foreach ($alerts as $a) {
         if (isset($state['dismissed'][$a['key']])) continue;
@@ -447,7 +460,7 @@ function api_notifications(array $p, string $db): array
         $_SESSION['notif_map'][$id] = $a['key'];
         $isRead = isset($state['read'][$a['key']]);
         $unread += $isRead ? 0 : 1;
-        $out[] = ['id' => $id, 'type' => $a['type'], 'title' => $a['title'], 'message' => $a['message'], 'link' => $a['link'], 'is_read' => $isRead, 'created_at' => $now];
+        $out[] = ['id' => $id, 'type' => $a['type'], 'title' => $a['title'], 'message' => $a['message'], 'link' => $a['link'], 'is_read' => $isRead];
     }
     // keep session state small
     $state['read'] = array_slice($state['read'], -200, null, true);

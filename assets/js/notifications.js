@@ -12,16 +12,34 @@ document.addEventListener('DOMContentLoaded', function () {
     const base = window.APP_BASE_URL || '';
     const apiUrl = base + '/api.php';
 
-    function timeLabel(dateValue) {
-        const date = new Date(String(dateValue).replace(' ', 'T'));
-        if (isNaN(date.getTime())) return dateValue;
-        return date.toLocaleString();
+    // Alert type (from api.php) -> icon. Unknown types fall back to a bell.
+    const ICONS = {
+        reports: 'fa-solid fa-notes-medical',
+        expiry: 'fa-solid fa-hourglass-end',
+        low_stock: 'fa-solid fa-box-open'
+    };
+    const POLL_MS = 60000;
+    let timer = null;
+
+    function showMessage(text, className) {
+        list.replaceChildren();
+        const p = document.createElement('p');
+        p.className = className || 'notif-empty';
+        p.textContent = text;
+        list.appendChild(p);
     }
 
     async function loadNotifications() {
         try {
             const response = await fetch(apiUrl, { cache: 'no-store' });
 
+            if (response.status === 401) {          // session ended: stop polling instead of retrying forever
+                stopPolling();
+                badge.hidden = true;
+                if (count) count.textContent = 'Signed out';
+                showMessage('Your session has ended. Please sign in again.');
+                return;
+            }
             if (!response.ok) throw new Error('Request failed');
 
             const data = await response.json();
@@ -42,14 +60,7 @@ document.addEventListener('DOMContentLoaded', function () {
             list.replaceChildren();
 
             if (!data.notifications.length) {
-                const empty = document.createElement('div');
-                empty.className = 'notification-empty';
-
-                const message = document.createElement('p');
-                message.textContent = 'No notifications yet.';
-
-                empty.appendChild(message);
-                list.appendChild(empty);
+                showMessage('No notifications right now. Open reports, low stock and expiring items will show up here.');
                 return;
             }
 
@@ -65,10 +76,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 icon.className = 'notification-icon';
 
                 const iconElement = document.createElement('i');
-                iconElement.className =
-                    notification.type === 'new_report'
-                        ? 'fa-solid fa-file-circle-plus'
-                        : 'fa-solid fa-clipboard-check';
+                iconElement.className = ICONS[notification.type] || 'fa-regular fa-bell';
 
                 icon.appendChild(iconElement);
 
@@ -81,15 +89,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 const message = document.createElement('p');
                 message.textContent = notification.message;
 
-                const date = document.createElement('small');
-                date.textContent = timeLabel(notification.created_at);
-
-                content.append(title, message, date);
+                content.append(title, message);
                 item.append(icon, content);
 
-                // Redirect health-reports-pg.php links to merged health-reports.php
-                const rawLink = notification.link || 'health-reports.php';
-                item.href = rawLink.replace('health-reports-pg.php', 'health-reports.php');
+                item.href = notification.link || 'health-reports.php';
 
                 item.addEventListener('click', async function (event) {
                     event.preventDefault();
@@ -120,7 +123,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         } catch (error) {
             console.error('Notification error:', error);
-            list.textContent = 'Unable to load notifications.';
+            showMessage('Could not load notifications. Please check your connection; this will retry automatically.');
         }
     }
 
@@ -168,6 +171,27 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    function startPolling() {
+        if (timer === null) timer = setInterval(loadNotifications, POLL_MS);
+    }
+
+    function stopPolling() {
+        if (timer !== null) {
+            clearInterval(timer);
+            timer = null;
+        }
+    }
+
+    // Do not poll while the tab is hidden; refresh as soon as it is shown again.
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+            stopPolling();
+        } else {
+            loadNotifications();
+            startPolling();
+        }
+    });
+
     loadNotifications();
-    setInterval(loadNotifications, 30000);
+    startPolling();
 });

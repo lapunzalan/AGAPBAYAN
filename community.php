@@ -830,38 +830,43 @@ if ($tab === 'residents') {
     <p class="cm-muted"><i class="fa-solid fa-circle-info"></i> You see live announcements. Drafts and scheduled posts are visible to administrators only.</p>
 <?php endif; ?>
 
-<div class="panel form-panel <?= ($error && $posted) ? '' : 'hidden' ?>" id="announcementForm">
-    <h3 id="annFormTitle">Create announcement</h3>
-    <form method="post" action="community.php?tab=announcements" class="form-grid" id="annForm">
+<dialog id="annModal" class="svc-modal" aria-labelledby="annFormTitle">
+    <div class="svc-modal-head">
+        <div><h2 id="annFormTitle">Create announcement</h2><p>Posts appear on the guest portal once published.</p></div>
+        <button type="button" class="svc-close" aria-label="Close" data-ann-close><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <form method="post" action="community.php?tab=announcements" id="annForm">
         <input type="hidden" name="csrf_token" value="<?= commEscape($csrf) ?>">
         <input type="hidden" name="action" value="<?= commEscape($posted['action'] ?? 'create') ?>">
         <input type="hidden" name="id" value="<?= commEscape($posted['id'] ?? '') ?>">
-
-        <div><label>Title</label><input type="text" name="title" required maxlength="200" value="<?= commEscape($posted['title'] ?? '') ?>"></div>
-        <div><label>Category</label>
-            <select class="form-select" name="category"><?php foreach (COMM_ANN_CATS as $c): ?><option <?= ($posted['category'] ?? 'General') === $c ? 'selected' : '' ?>><?= $c ?></option><?php endforeach; ?></select>
-        </div>
-        <div><label>Status</label>
-            <select class="form-select" name="is_published">
-                <option value="1" <?= ($posted['is_published'] ?? '1') === '1' ? 'selected' : '' ?>>Published</option>
-                <option value="0" <?= ($posted['is_published'] ?? '1') === '0' ? 'selected' : '' ?>>Draft (not public)</option>
-            </select>
-        </div>
-        <div><label>Publish at <span class="cm-muted">(optional)</span></label>
-            <input type="datetime-local" name="publish_at" value="<?= commEscape($posted['publish_at'] ?? '') ?>">
-        </div>
-        <div><label>Expires at <span class="cm-muted">(optional)</span></label>
-            <input type="datetime-local" name="expires_at" value="<?= commEscape($posted['expires_at'] ?? '') ?>">
-        </div>
-        <div class="cm-hint" id="annHint">Leave “Publish at” blank to publish now: the database stamps the time automatically. Set a future time to schedule.</div>
-        <div class="full-field"><label>Announcement details</label>
-            <textarea class="form-control" name="body" rows="4" required maxlength="10000"><?= commEscape($posted['body'] ?? '') ?></textarea></div>
-        <div class="full-field">
+        <div class="svc-modal-body"><div class="svc-fields">
+            <label class="svc-wide">Title<input type="text" name="title" required maxlength="200" value="<?= commEscape($posted['title'] ?? '') ?>"></label>
+            <label>Category
+                <select class="form-select" name="category"><?php foreach (COMM_ANN_CATS as $c): ?><option <?= ($posted['category'] ?? 'General') === $c ? 'selected' : '' ?>><?= $c ?></option><?php endforeach; ?></select>
+            </label>
+            <label>Status
+                <select class="form-select" name="is_published">
+                    <option value="1" <?= ($posted['is_published'] ?? '1') === '1' ? 'selected' : '' ?>>Published</option>
+                    <option value="0" <?= ($posted['is_published'] ?? '1') === '0' ? 'selected' : '' ?>>Draft (not public)</option>
+                </select>
+            </label>
+            <label>Publish at <span class="cm-muted">(optional)</span>
+                <input type="datetime-local" name="publish_at" value="<?= commEscape($posted['publish_at'] ?? '') ?>">
+            </label>
+            <label>Expires at <span class="cm-muted">(optional)</span>
+                <input type="datetime-local" name="expires_at" value="<?= commEscape($posted['expires_at'] ?? '') ?>">
+            </label>
+            <div class="cm-hint svc-wide" id="annHint">Leave “Publish at” blank to publish now: the database stamps the time automatically. Set a future time to schedule.</div>
+            <label class="svc-wide">Announcement details
+                <textarea class="form-control" name="body" rows="5" required maxlength="10000"><?= commEscape($posted['body'] ?? '') ?></textarea>
+            </label>
+        </div></div>
+        <div class="svc-modal-footer">
+            <button type="button" class="btn btn-secondary" data-ann-close>Cancel</button>
             <button type="submit" class="btn btn-primary" id="annSave">Save announcement</button>
-            <button type="button" class="btn btn-secondary" id="annCancel">Cancel</button>
         </div>
     </form>
-</div>
+</dialog>
 
 <section class="panel cm-live card">
     <strong><i class="fa-solid fa-globe"></i> Guest portal:</strong>
@@ -914,7 +919,7 @@ if ($tab === 'residents') {
 
 <script>
 (() => {
-    const panel = document.getElementById('announcementForm');
+    const modal = document.getElementById('annModal');
     const form = document.getElementById('annForm');
     const f = form.elements;
     const hint = document.getElementById('annHint');
@@ -929,12 +934,15 @@ if ($tab === 'residents') {
         }
         hint.textContent = rec ? 'Blank times keep their current value. If you publish without a publish time, the database sets it automatically.' : defaultHint;
         document.getElementById('annFormTitle').textContent = rec ? 'Edit announcement' : 'Create announcement';
-        panel.classList.remove('hidden');
-        panel.scrollIntoView({behavior: 'smooth', block: 'start'});
+        modal.showModal();
     }
     document.getElementById('annNew')?.addEventListener('click', () => open());
-    document.getElementById('annCancel').addEventListener('click', () => panel.classList.add('hidden'));
+    modal.querySelectorAll('[data-ann-close]').forEach(b => b.addEventListener('click', () => modal.close()));
     document.querySelectorAll('.ann-edit').forEach(b => b.addEventListener('click', () => open(JSON.parse(b.dataset.ann))));
+    <?php if ($error && $posted): ?>
+    document.getElementById('annFormTitle').textContent = <?= json_encode(($posted['action'] ?? 'create') === 'edit' ? 'Edit announcement' : 'Create announcement') ?>;
+    modal.showModal();
+    <?php endif; ?>
 })();
 </script>
 <?php endif; ?>

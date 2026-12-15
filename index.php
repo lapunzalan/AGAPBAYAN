@@ -7,9 +7,10 @@ require_once __DIR__ . '/includes/layout.php';
 // Authenticated staff only. Session expiry/idle timeout is enforced inside require_login() (db.php).
 require_login();
 
-$tab = $_GET['tab'] ?? 'overview';
-if (!is_string($tab) || !in_array($tab, ['overview', 'summary'], true)) {
-    $tab = 'overview';
+// Summary reports: Admin Console Overview for admins, summary.php (view only) for health workers.
+if (($_GET['tab'] ?? '') === 'summary') {
+    header('Location: ' . ((current_user()['role'] ?? '') === 'admin' ? 'admin.php?tab=overview' : 'summary.php'));
+    exit;
 }
 
 /* =========================================================
@@ -25,7 +26,6 @@ if (!is_string($tab) || !in_array($tab, ['overview', 'summary'], true)) {
 ========================================================= */
 
 const DASH_CACHE_TTL  = 60;                                   // seconds; add ?refresh=1 to bypass
-const DASH_MAP_PUROKS = ['Purok 1', 'Purok 2', 'Purok 3'];    // puroks drawn on the map
 
 /** Runs a parameterised query and returns all rows. */
 function dash_rows(PDO $pdo, string $sql, array $params = []): array
@@ -52,23 +52,13 @@ function dash_cached(string $key, callable $loader): array
     return $value;
 }
 
-/** Per-purok totals for the last 365 days (shared by the Overview and Map tabs). */
-function dash_purok_year(PDO $pdo): array
-{
-    return dash_cached('purok_year', static fn(): array => dash_rows(
-        $pdo,
-        'SELECT purok_id, purok_name, total_reports FROM agapbayan.fn_purok_summary(:date_from, :date_to)',
-        [':date_from' => date('Y-m-d', strtotime('-365 days')), ':date_to' => date('Y-m-d')]
-    ));
-}
-
 /** Active inventory (small catalogue) through the stock-check function. */
 function dash_stock(PDO $pdo): array
 {
     return dash_rows(
         $pdo,
         'SELECT item_name, category, current_stock, reorder_level, expiry_date, stock_status, expiry_status
-         FROM agapbayan.fn_inventory_stock_check(false, NULL)'
+         FROM agapbayan.fn_inventory_stock_check(false, NULL::text)'
     );
 }
 
@@ -79,13 +69,6 @@ function dash_load_overview(PDO $pdo): array
 
     $summary = dash_cached('summary', static fn(): array =>
         dash_rows($pdo, 'SELECT * FROM agapbayan.fn_dashboard_summary()')[0] ?? []);
-
-    $purokReports = array_fill_keys(DASH_MAP_PUROKS, 0);
-    foreach (dash_purok_year($pdo) as $row) {
-        if (isset($purokReports[$row['purok_name']])) {
-            $purokReports[$row['purok_name']] = (int) $row['total_reports'];
-        }
-    }
 
     // ONE stock call feeds both the item count and the alert list.
     $stock           = dash_stock($pdo);
@@ -128,7 +111,6 @@ function dash_load_overview(PDO $pdo): array
         'items'           => count($stock),
         'alerts'          => (int) ($summary['low_stock_items'] ?? 0) + (int) ($summary['expired_items_in_stock'] ?? 0),
         'pending'         => (int) ($summary['open_reports'] ?? 0),
-        'purokReports'    => $purokReports,
         'inventoryAlerts' => $inventoryAlerts,
         'trendLabels'     => array_column($trendRows, 'report_type'),
         'trendValues'     => array_map('intval', array_column($trendRows, 'total')),
@@ -137,72 +119,13 @@ function dash_load_overview(PDO $pdo): array
     ];
 }
 
-function dash_load_map(PDO $pdo): array
-{
-    $purokReports = array_fill_keys(DASH_MAP_PUROKS, 0);
-    $purokIds     = [];
-    foreach (dash_purok_year($pdo) as $row) {
-        if (isset($purokReports[$row['purok_name']])) {
-            $purokReports[$row['purok_name']] = (int) $row['total_reports'];
-            $purokIds[$row['purok_name']]     = (int) $row['purok_id'];
-        }
-    }
-
-    // Latest 100 area-level reports across the mapped puroks. One index-backed,
-    // LIMITed call per purok (idx_hr_purok_visit_status) instead of scanning the table.
-    // Only category/area/date are selected: no resident or clinical detail on the map page.
-    $rows = [];
-    foreach ($purokIds as $purokId) {
-        $rows = array_merge($rows, dash_rows(
-            $pdo,
-            'SELECT report_id AS id, service_name AS report_type, purok_name AS area, created_at
-             FROM agapbayan.fn_search_health_reports(NULL, :purok, NULL, NULL, NULL, NULL, NULL, 100, 0)',
-            [':purok' => $purokId]
-        ));
-    }
-    usort($rows, static fn(array $a, array $b): int =>
-        [$b['created_at'], (int) $b['id']] <=> [$a['created_at'], (int) $a['id']]);
-
-    return ['rows' => array_slice($rows, 0, 100), 'purokReports' => $purokReports];
-}
-
-function dash_load_summary(PDO $pdo): array
-{
-    $from = date('Y-m-d', strtotime('-12 months'));
-    $to   = date('Y-m-d');
-
-    $counts = dash_cached('service_12m', static fn(): array => dash_rows(
-        $pdo,
-        'SELECT service_name AS report_type, visits AS total
-         FROM agapbayan.fn_service_utilization(:date_from, :date_to)
-         WHERE visits > 0
-         ORDER BY visits DESC, service_name',
-        [':date_from' => $from, ':date_to' => $to]
-    ));
-
-    $byCategory = [];
-    foreach (dash_stock($pdo) as $it) {
-        $cat = (string) $it['category'];
-        $byCategory[$cat] ??= ['category' => $cat, 'items' => 0, 'units' => 0];
-        $byCategory[$cat]['items']++;
-        $byCategory[$cat]['units'] += (int) $it['current_stock'];
-    }
-    ksort($byCategory);
-
-    return [
-        'counts'      => $counts,
-        'inventory'   => array_values($byCategory),
-        'periodLabel' => date('M j, Y', strtotime($from)) . ' – ' . date('M j, Y', strtotime($to)),
-    ];
-}
-
 /** Friendly 503 page (no DB details leak to the browser; details go to the error log). */
-function dash_unavailable(Throwable $e, string $tab): void
+function dash_unavailable(Throwable $e): void
 {
     error_log('AGAPBAYAN Dashboard Error [' . get_class($e) . ' ' . $e->getCode() . ']: ' . $e->getMessage());
     http_response_code(503);
     header('Retry-After: 10');
-    $retry = 'index.php?tab=' . rawurlencode($tab);
+    $retry = 'index.php';
     echo '<!doctype html><html lang="en"><head><meta charset="utf-8">'
        . '<meta name="viewport" content="width=device-width, initial-scale=1">'
        . '<title>Temporarily unavailable | AGAPBAYAN</title></head>'
@@ -218,28 +141,17 @@ function dash_unavailable(Throwable $e, string $tab): void
 
 /* ---- Load everything BEFORE any output so a DB failure can return a clean 503 ---- */
 try {
-    $data = staff_run(static fn(PDO $pdo): array => match ($tab) {
-        'map'     => dash_load_map($pdo),
-        'summary' => dash_load_summary($pdo),
-        default   => dash_load_overview($pdo),
-    });
+    $data = staff_run(static fn(PDO $pdo): array => dash_load_overview($pdo));
 } catch (Throwable $e) {
-    dash_unavailable($e, $tab);
+    dash_unavailable($e);
 }
-extract($data, EXTR_SKIP);   // exposes the per-tab variables used by the markup below
+extract($data, EXTR_SKIP);   // exposes the variables used by the markup below
 
-$pageTitles = [
-    'overview' => 'Dashboard',
-    'map'      => 'Illness Mapping',
-    'summary'  => 'Summary Reports',
-];
-
-render_header($pageTitles[$tab]);
+render_header('Dashboard');
 
 /* =========================================================
-   TAB 1: DASHBOARD OVERVIEW (index.php)
+   DASHBOARD (index.php)
 ========================================================= */
-if ($tab === 'overview'):
 ?>
 <div class="dashboard-reference">
   <header class="dr-heading">
@@ -326,7 +238,7 @@ if ($tab === 'overview'):
       <script>window.trendData={labels:<?= json_encode($monthLabels) ?>,values:<?= json_encode($monthValues) ?>};</script>
       <div class="dr-chart-foot">
         <span>Based on recorded health reports</span>
-        <a class="dr-summary-btn" href="index.php?tab=summary">View summary <i class="fa-solid fa-arrow-right"></i></a>
+        <a class="dr-summary-btn" href="<?= (current_user()['role'] ?? '') === 'admin' ? 'admin.php?tab=overview' : 'summary.php' ?>">View summary <i class="fa-solid fa-arrow-right"></i></a>
       </div>
     </article>
   </section>
@@ -358,140 +270,6 @@ if ($tab === 'overview'):
   </section>
 </div>
 
-<?php
-/* =========================================================
-   TAB 2: ILLNESS MAPPING (index.php?tab=map)
-========================================================= */
-elseif ($tab === 'map'):
-?>
-<section class="welcome-row">
-    <div>
-        <div class="eyebrow">GEOGRAPHIC MONITORING</div>
-        <h1>Illness &amp; community mapping</h1>
-        <p>Explore report locations by barangay area. Exact household locations are intentionally not displayed.</p>
-    </div>
-    <span class="tiny-tag">Privacy-aware map</span>
-</section>
-
-<div class="notice-banner">
-    <i class="fa-solid fa-location-dot"></i>
-    <div>
-        <b>Illustrative map data</b>
-        <p>The pins below use sample coordinates for demonstration. Replace them with approved, generalized area coordinates; do not map identifiable patient addresses.</p>
-    </div>
-</div>
-
-<div class="panel card">
-    <div class="panel-heading">
-        <div>
-            <h3>Community health map</h3>
-            <p>Sample area markers for Barangay San Francisco, Santo Tomas, Batangas</p>
-        </div>
-    </div>
-
-    <div id="fullMap" class="map-box map-large"></div>
-    <script>window.purokData = <?= json_encode($purokReports, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;</script>
-
-    <div class="map-foot" style="flex-wrap:wrap;gap:12px 20px">
-        <?php foreach ($purokReports as $area =>$total): ?>
-            <span><?= htmlspecialchars($area) ?>: <?= number_format($total) ?> reports</span>
-        <?php endforeach; ?>
-        <span>Click a purok to view its report count.</span>
-    </div>
-</div>
-
-<div class="panel card">
-    <div class="panel-heading">
-        <div>
-            <h3>Recent mapped reports</h3>
-            <p>Area-level records only · Purok 1–3 · Latest 100 reports</p>
-        </div>
-    </div>
-
-    <div class="table-responsive">
-        <table class="data-table table">
-            <thead>
-                <tr>
-                    <th>Category</th>
-                    <th>Area</th>
-                    <th>Recorded</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php if (!$rows): ?><tr><td colspan="3">No mapped reports yet.</td></tr><?php endif; ?>
-                <?php foreach ($rows as$r): ?>
-                    <tr>
-                        <td><?= htmlspecialchars($r['report_type']) ?></td>
-                        <td><?= htmlspecialchars($r['area']) ?></td>
-                        <td><?= date('M d, Y', strtotime($r['created_at'])) ?></td>
-                    </tr>
-                <?php endforeach; ?>
-            </tbody>
-        </table>
-    </div>
-</div>
 
 <?php
-/* =========================================================
-   TAB 3: SUMMARY REPORTS (index.php?tab=summary)
-========================================================= */
-elseif ($tab === 'summary'):
-?>
-<section class="welcome-row">
-    <div>
-        <div class="eyebrow">DOCUMENTATION &amp; EXPORT</div>
-        <h1>Health center reports</h1>
-        <p>Printable summaries of recorded health concerns and inventory.</p>
-    </div>
-
-    <button class="btn btn-primary" onclick="window.print()">
-        <i class="fa-solid fa-download"></i> Print / Save PDF
-    </button>
-</section>
-
-<div class="dashboard-grid">
-    <article class="panel card">
-        <div class="panel-heading">
-            <div><h3>Health reports by category</h3><p>Last 12 months · <?= htmlspecialchars($periodLabel) ?></p></div>
-        </div>
-        <div class="table-responsive">
-            <table class="data-table table">
-                <thead><tr><th>Category</th><th>Total reports</th></tr></thead>
-                <tbody>
-                    <?php if (!$counts): ?><tr><td colspan="2">No health reports recorded yet.</td></tr><?php endif; ?>
-                    <?php foreach ($counts as$r): ?>
-                        <tr>
-                            <td><?= htmlspecialchars($r['report_type']) ?></td>
-                            <td><b><?= (int) $r['total'] ?></b></td>
-                        </tr>
-                    <?php endforeach; ?>
-                </tbody>
-            </table>
-        </div>
-    </article>
-
-    <article class="panel card">
-        <div class="panel-heading">
-            <div><h3>Inventory summary</h3><p>Current stock by category</p></div>
-        </div>
-        <div class="table-responsive">
-            <table class="data-table table">
-                <thead><tr><th>Category</th><th>Items</th><th>Units</th></tr></thead>
-                <tbody>
-                    <?php if (!$inventory): ?><tr><td colspan="3">No inventory records yet.</td></tr><?php endif; ?>
-                    <?php foreach ($inventory as$r): ?>
-                        <tr>
-                            <td><?= htmlspecialchars($r['category']) ?></td>
-                            <td><?= (int) $r['items'] ?></td>
-                            <td><?= (int) $r['units'] ?></td>
-                        </tr>
-                    <?php endforeach; ?>
-                </tbody>
-            </table>
-        </div>
-    </article>
-</div>
-<?php
-endif;
-
 render_footer();

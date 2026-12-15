@@ -1391,7 +1391,7 @@ GRANT EXECUTE ON FUNCTION fn_list_services            TO agap_guest;
 GRANT EXECUTE ON FUNCTION fn_purok_summary            TO agap_guest;
 GRANT EXECUTE ON FUNCTION fn_list_puroks              TO agap_guest;
 GRANT EXECUTE ON FUNCTION fn_submit_concern           TO agap_guest;
-GRANT EXECUTE ON FUNCTION fn_track_concern             TO agap_guest;
+GRANT EXECUTE ON FUNCTION fn_track_concern(text, date) TO agap_guest;
 -- resident portal: a verified resident reads only their own concerns
 GRANT EXECUTE ON FUNCTION fn_my_concerns              TO agap_resident_auth;
 -- staff: concern work queue

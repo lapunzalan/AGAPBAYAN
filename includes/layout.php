@@ -48,6 +48,22 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
     <link rel="stylesheet" href="assets/css/style.css">
 </head>
 <body class="sidebar-collapsed">
+<script>
+(function () {
+    try {
+        var saved = localStorage.getItem('agapbayan_sidebar_collapsed');
+        var collapsed = saved === null ? true : saved === '1';
+        var isMobile = window.matchMedia('(max-width: 960px)').matches;
+        if (isMobile) {
+            document.body.classList.remove('sidebar-collapsed');
+            document.body.classList.toggle('sidebar-open', !collapsed);
+        } else {
+            document.body.classList.remove('sidebar-open');
+            document.body.classList.toggle('sidebar-collapsed', collapsed);
+        }
+    } catch (e) {}
+})();
+</script>
 <a class="skip-link" href="#mainContent">Skip to main content</a>
 <div class="app-shell d-flex">
     <aside class="sidebar" id="sidebar">
@@ -163,10 +179,12 @@ function render_footer(): void
         return saved === null ? true : saved === '1';
     }
 
-    function placeToggleButton(collapsed) {
+    function placeToggleButton(collapsed, instant) {
         if (!btn) return;
+        if (instant) {
+            btn.style.transition = 'none';
+        }
         if (!collapsed && sidebarTop) {
-            // Kapag bukas ang sidebar: ilipat sa tabi ng logo at AGAPBAYAN sa kaliwa
             if (btn.parentElement !== sidebarTop) {
                 sidebarTop.insertBefore(btn, sidebarTop.firstChild);
             }
@@ -174,7 +192,6 @@ function render_footer(): void
             btn.style.order = '-1';
             btn.style.marginRight = '8px';
         } else if (topbar) {
-            // Kapag naka-collapse: ibalik sa kaliwa ng topbar
             if (btn.parentElement !== topbar) {
                 topbar.insertBefore(btn, topbarTitle || topbar.firstChild);
             }
@@ -182,9 +199,18 @@ function render_footer(): void
             btn.style.order = '';
             btn.style.marginRight = '12px';
         }
+        if (instant) {
+            requestAnimationFrame(function () {
+                if (btn) btn.style.transition = '';
+            });
+        }
     }
 
-    function setSidebarCollapsed(collapsed) {
+    function setSidebarCollapsed(collapsed, instant) {
+        if (instant) {
+            if (sidebar) sidebar.style.transition = 'none';
+            document.body.style.transition = 'none';
+        }
         if (isMobile()) {
             document.body.classList.remove('sidebar-collapsed');
             document.body.classList.toggle('sidebar-open', !collapsed);
@@ -194,14 +220,20 @@ function render_footer(): void
             document.body.classList.toggle('sidebar-collapsed', collapsed);
             if (sidebar) sidebar.classList.remove('open');
         }
-        placeToggleButton(collapsed);
+        placeToggleButton(collapsed, Boolean(instant));
         if (btn) {
             btn.setAttribute('aria-expanded', String(!collapsed));
         }
+        if (instant) {
+            requestAnimationFrame(function () {
+                if (sidebar) sidebar.style.transition = '';
+                document.body.style.transition = '';
+            });
+        }
     }
 
-    // Initial state
-    setSidebarCollapsed(readSavedCollapsed());
+    // Initial state without bounce
+    setSidebarCollapsed(readSavedCollapsed(), true);
 
     if (btn) {
         btn.addEventListener('click', function (e) {
@@ -214,19 +246,19 @@ function render_footer(): void
 
             const nextCollapsed = !currentlyCollapsed;
             localStorage.setItem(STORAGE_KEY, nextCollapsed ? '1' : '0');
-            setSidebarCollapsed(nextCollapsed);
+            setSidebarCollapsed(nextCollapsed, false);
         });
     }
 
     if (backdrop) {
         backdrop.addEventListener('click', function () {
             localStorage.setItem(STORAGE_KEY, '1');
-            setSidebarCollapsed(true);
+            setSidebarCollapsed(true, false);
         });
     }
 
     mobileQuery.addEventListener('change', function () {
-        setSidebarCollapsed(readSavedCollapsed());
+        setSidebarCollapsed(readSavedCollapsed(), true);
     });
 })();
 </script>

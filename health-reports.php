@@ -33,13 +33,13 @@ require_login();
  * If your functions use another order, edit ONLY this list.
  */
 const REPORT_FILTERS = [
-    'q'           => 'TEXT',
-    'status'      => 'TEXT',
-    'service_id'  => 'INTEGER',
-    'purok_id'    => 'INTEGER',
-    'resident_id' => 'BIGINT',
-    'date_from'   => 'DATE',
-    'date_to'     => 'DATE',
+    'resident_id' => 'BIGINT',    // 1  p_resident_id
+    'purok_id'    => 'INTEGER',   // 2  p_purok_id
+    'service_id'  => 'INTEGER',   // 3  p_service_id
+    'status'      => 'TEXT',      // 4  p_status
+    'date_from'   => 'DATE',      // 5  p_date_from
+    'date_to'     => 'DATE',      // 6  p_date_to
+    'q'           => 'TEXT',      // 7  p_search
 ];
 
 const REPORT_PER_PAGE   = 15;   // max 15 reports per page
@@ -238,6 +238,7 @@ function db_write(callable $work)
             }
             throw $e;
         } catch (Throwable $e) {
+            error_log($e->getMessage());
             db_safe_rollback($pdo);
             throw $e;
         }

@@ -65,11 +65,11 @@ DECLARE
 BEGIN
   FOR r IN
     SELECT * FROM (VALUES
-      ('agap_auth',          'CHANGE_ME_auth_2026',          20),
-      ('agap_resident_auth', 'CHANGE_ME_resident_2026',      20),
-      ('agap_admin',         'CHANGE_ME_admin_2026',         20),
-      ('agap_health_worker', 'CHANGE_ME_healthworker_2026',  50),
-      ('agap_guest',         'CHANGE_ME_guest_2026',         50)
+      ('agap_auth',          'AuthPass!2026',          20),
+      ('agap_resident_auth', 'ResidentPass!2026',      20),
+      ('agap_admin',         'AdminPass!2026',         20),
+      ('agap_health_worker', 'HealthWorkerPass!2026',  50),
+      ('agap_guest',         'GuestPass!2026',         50)
     ) AS v(rolname, pw, conn_limit)
   LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r.rolname) THEN
@@ -88,8 +88,7 @@ END $$;
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'replicator') THEN
-    CREATE ROLE replicator REPLICATION LOGIN PASSWORD 'CHANGE_ME_replicator_2026' CONNECTION LIMIT 5;
-  END IF;
+    CREATE ROLE replicator REPLICATION LOGIN PASSWORD 'ReplicatorPass!2026' CONNECTION LIMIT 5;  END IF;
   ALTER ROLE replicator NOSUPERUSER NOCREATEDB NOCREATEROLE;
 END $$;
 
@@ -1252,6 +1251,79 @@ BEGIN
   END IF;
 END $$;
 
+-- Admin or health worker edits a resident (full replace of the editable fields).
+-- health_reports.purok_id is a visit-time snapshot, so old reports keep their purok.
+CREATE OR REPLACE PROCEDURE sp_update_resident(
+  p_actor integer, p_resident_id bigint, p_purok_id integer, p_first_name text, p_middle_name text,
+  p_last_name text, p_sex text, p_birth_date date, p_civil_status text, p_contact_no text,
+  p_address_line text, p_is_pwd boolean)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+BEGIN
+  PERFORM fn_require_role(p_actor, 'admin', 'health_worker');
+  IF NOT EXISTS (SELECT 1 FROM puroks WHERE purok_id = p_purok_id AND is_active) THEN
+    RAISE EXCEPTION 'Purok % does not exist or is inactive', p_purok_id USING ERRCODE = '23503';
+  END IF;
+  IF nullif(btrim(p_first_name), '') IS NULL OR nullif(btrim(p_last_name), '') IS NULL THEN
+    RAISE EXCEPTION 'First and last name are required';
+  END IF;
+  IF p_birth_date IS NULL OR p_birth_date > current_date THEN
+    RAISE EXCEPTION 'Birth date is missing or in the future';
+  END IF;
+
+  UPDATE residents
+  SET    purok_id     = p_purok_id,
+         first_name   = btrim(p_first_name),
+         middle_name  = nullif(btrim(p_middle_name), ''),
+         last_name    = btrim(p_last_name),
+         sex          = upper(p_sex),
+         birth_date   = p_birth_date,
+         civil_status = COALESCE(p_civil_status, 'Single'),
+         contact_no   = nullif(btrim(p_contact_no), ''),
+         address_line = nullif(btrim(p_address_line), ''),
+         is_pwd       = COALESCE(p_is_pwd, false)
+  WHERE  resident_id = p_resident_id AND is_active;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Active resident % not found', p_resident_id USING ERRCODE = 'P0002';
+  END IF;
+EXCEPTION
+  WHEN check_violation THEN
+    RAISE EXCEPTION 'Invalid resident data: %', SQLERRM USING ERRCODE = '23514';
+END $$;
+
+-- Admin deactivates / reactivates a staff account (soft delete: audit history keeps its user).
+-- Guards: an admin cannot deactivate their own account, and the last active admin is protected.
+CREATE OR REPLACE PROCEDURE sp_set_user_active(p_actor integer, p_user_id integer, p_is_active boolean)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+DECLARE
+  v_role text;
+BEGIN
+  PERFORM fn_require_role(p_actor, 'admin');
+  IF p_user_id IS NULL OR p_is_active IS NULL THEN
+    RAISE EXCEPTION 'User id and active flag are required';
+  END IF;
+  IF NOT p_is_active AND p_user_id = p_actor THEN
+    RAISE EXCEPTION 'You cannot deactivate your own account' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT role INTO v_role FROM users WHERE user_id = p_user_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'User % not found', p_user_id USING ERRCODE = 'P0002';
+  END IF;
+
+  IF NOT p_is_active AND v_role = 'admin'
+     AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND is_active AND user_id <> p_user_id) THEN
+    RAISE EXCEPTION 'Cannot deactivate the last active admin' USING ERRCODE = '42501';
+  END IF;
+
+  UPDATE users
+  SET    is_active       = p_is_active,
+         failed_attempts = CASE WHEN p_is_active THEN 0    ELSE failed_attempts END,
+         locked_until    = CASE WHEN p_is_active THEN NULL ELSE locked_until    END
+  WHERE  user_id = p_user_id;
+END $$;
+
 -- =====================================================================
 -- HEALTH REPORTS
 -- =====================================================================
@@ -1643,7 +1715,7 @@ REVOKE ALL ON FUNCTION fn_require_role FROM PUBLIC;           -- internal helper
 
 GRANT EXECUTE ON PROCEDURE sp_record_login TO agap_auth;
 
-GRANT EXECUTE ON PROCEDURE sp_create_resident, sp_create_health_report, sp_update_health_report,
+GRANT EXECUTE ON PROCEDURE sp_create_resident, sp_update_resident, sp_create_health_report, sp_update_health_report,
                            sp_create_announcement, sp_update_announcement,
                            sp_create_inventory_item, sp_update_inventory_item, sp_create_inventory_txn
       TO agap_health_worker;

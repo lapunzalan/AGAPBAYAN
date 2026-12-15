@@ -1,8 +1,7 @@
--- =====================================================================
--- AGAPBAYAN  |  03_seed_1m.sql  |  Large-scale synthetic data (generate_series)
--- RUN AS : psql -U postgres -d agapbayan -f 03_seed_1m.sql
--- RUN BEFORE 07_triggers.sql (so 1M rows are not audited row-by-row).
--- Idempotent: each block seeds only when its target table is empty.
+-- AGAPBAYAN  |  seed.sql  |  Large-scale synthetic data (generate_series)
+-- Normally invoked automatically by database.sql when -v load_seed=1 is passed
+-- (which runs BEFORE indexes and triggers so 1M rows load fast without row-by-row auditing).
+-- If running standalone on an existing schema: psql -U postgres -d agapbayan -f seed.sql-- Idempotent: each block seeds only when its target table is empty.
 -- Expected runtime: ~1-3 minutes on a modest XAMPP-class machine.
 --
 -- Volumes:  7 puroks | 5 users | 12 services | 25,000 residents

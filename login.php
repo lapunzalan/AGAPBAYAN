@@ -1,4 +1,5 @@
-<?php declare(strict_types=1);
+<?php
+declare(strict_types=1);
 
 require_once __DIR__ . '/includes/db.php';
 
@@ -309,7 +310,6 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#183c30">
     <title>Sign in | AGAPBAYAN</title>
-    <link rel="icon" type="image/png" href="assets/images/san-francisco-logo.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
@@ -440,50 +440,70 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
             .mobile-brand { display: inline-flex; align-items: center; gap: 10px; margin-bottom: 34px; color: var(--green-dark); text-decoration: none; }
             .mobile-brand .brand-mark { width: 40px; height: 40px; border-color: #dce8dd; background: #eaf1eb; color: var(--green); font-size: 17px; }
         }
+    
+        /* Login-only visual redesign */
+        body { background: #EFF6F0; min-height: 100vh; min-height: 100dvh; padding: 24px 16px; display: grid; place-items: center; }
+        .login-shell { width: min(100%, 820px); min-height: 0; grid-template-columns: minmax(0,.78fr) minmax(0,1.22fr); border-radius: 28px; box-shadow: 0 18px 55px rgba(16,46,37,.16); }
+        .design-two-brand { position: relative; isolation: isolate; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 28px 20px 65px; color: white; background: radial-gradient(ellipse at top left,#347354,transparent 65%),linear-gradient(145deg,#164b34,#093923); }
+        .design-two-brand > img { width: 116px; height: 116px; object-fit: contain; border-radius: 50%; background: white; border: 3px solid #dfba83; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+        .design-two-brand .brand-name { margin-top: 18px; font-size: clamp(20px,2.3vw,32px); letter-spacing: -.6px; }
+        .design-two-brand .brand-name b, .mobile-brand .brand-name b { color: #dfba83; }
+        .design-two-brand .brand-caption { font-size: 12px; letter-spacing: 0; color: #e2eee5; font-weight: 500; }
+        .center-name { border-top: 1px solid #ffffff55; padding-top: 18px; margin: 24px 0 0; font-size: 16px; line-height: 1.5; font-weight: 700; }
+        .design-two-wave { position: absolute; bottom: 0; left: 0; width: 100%; height: 65px; z-index: -1; }
+        .form-panel { padding: 24px clamp(20px,2.6vw,38px); background: #fffefb; }
+        .form-heading { text-align: center; margin-bottom: 15px; }
+        .form-heading .form-kicker { display: inline-block; padding: 6px 12px; border-radius: 99px; background: #dce8d0; color: #245844; font-size: 11px; letter-spacing: 0; text-transform: none; }
+        .form-heading h2 { font-size: clamp(25px,2.6vw,36px); color: #104a30; }
+        .form-heading p { font-size: 12px; }
+        .login-form { gap: 10px; }
+        .form-field { gap: 5px; }
+        .form-field label { font-size: 12px; color: #245844; }
+        .form-field input { min-height: 44px; font-size: 14px; border-radius: 99px; }
+        .input-icon, .password-toggle { color: #245844; }
+        .submit-button, .guest-button { min-height: 44px; font-size: 14px; border-radius: 99px; }
+        .submit-button { background: #104a30; }
+        .guest-button { border-color: #739181; }
+        .form-divider { margin: 12px 0; }
+        .security-note { font-size: 11px; margin-top: 12px; border-radius: 14px; background: #e4ebd6; color: #405747; }
+        .form-footer { font-size: 10px; margin-top: 10px; }
+        .mobile-brand .brand-mark { border-radius: 50%; overflow: hidden; }
+        .mobile-brand .brand-mark img { width: 100%; height: 100%; object-fit: contain; }
+        @media (max-width: 700px) {
+            .login-shell { width: min(100%,460px); grid-template-columns: 1fr; }
+            .design-two-brand { display: none; }
+            .mobile-brand { display: flex; margin-bottom: 18px; }
+            .form-panel { padding: 24px 20px; }
+            .form-field input { font-size: 16px; }
+        }
+        @media (min-width: 701px) { .mobile-brand { display: none; } }
     </style>
 </head>
 <body>
     <main class="login-shell">
-        <section class="brand-panel" aria-label="About AGAPBAYAN">
-            <a class="brand" href="login.php">
-                <img src="assets/images/san-francisco-logo.png" alt="Barangay San Francisco logo" width="48" height="48" style="border-radius:50%;object-fit:cover;background:#fff;padding:2px;">
-                <span>
-                    <span class="brand-name">AGAPBAYAN</span>
-                    <span class="brand-caption">COMMUNITY HEALTH</span>
-                </span>
-            </a>
-
-            <div class="brand-message">
-                <div class="brand-eyebrow">For community health workers</div>
-                <h1>Care for the community, <span>connected.</span></h1>
-                <p>Sign in to access AGAPBAYAN’s community health workspace and support coordinated work at your health center.</p>
-                <div class="community-card">
-                    <span class="community-card-icon"><i class="fa-solid fa-people-group"></i></span>
-                    <div>
-                        <strong>Built for community care</strong>
-                        <p>A shared workspace for authorized health personnel supporting the Barangay San Francisco Health Center.</p>
-                    </div>
-                </div>
-            </div>
-
-            <div class="brand-footer">
-                <i class="fa-solid fa-shield-heart"></i>
-                <span>Secure access for authorized health personnel</span>
-            </div>
-        </section>
+        <aside class="design-two-brand" aria-label="AGAPBAYAN branding">
+            <img src="assets/images/san-francisco-logo.png" alt="Barangay San Francisco Logo" width="116" height="116">
+            <span class="brand-name">AGAP<b>BAYAN</b></span>
+            <span class="brand-caption">Community Health Information</span>
+            <p class="center-name">Barangay San Francisco<br>Health Center</p>
+            <svg class="design-two-wave" viewBox="0 0 320 65" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                <path d="M0 28 Q100 -15 205 35 T320 53 V65 H0Z" fill="#dfba83"/>
+                <path d="M0 48 Q110 8 220 50 T320 62 V65 H0Z" fill="#286548"/>
+            </svg>
+        </aside>
 
         <section class="form-panel" aria-labelledby="loginTitle">
             <a class="mobile-brand" href="login.php">
-                <img src="assets/images/san-francisco-logo.png" alt="Barangay San Francisco logo" width="48" height="48" style="border-radius:50%;object-fit:cover;background:#fff;padding:2px;">
+                <span class="brand-mark"><img src="assets/images/san-francisco-logo.png" alt="Barangay San Francisco Logo" width="40" height="40"></span>
                 <span>
-                    <span class="brand-name">AGAPBAYAN</span>
+                    <span class="brand-name">AGAP<b>BAYAN</b></span>
                     <span class="brand-caption">COMMUNITY HEALTH</span>
                 </span>
             </a>
 
             <header class="form-heading">
                 <p class="form-kicker">Barangay San Francisco Health Center</p>
-                <h2 id="loginTitle">Welcome back</h2>
+                <h2 id="loginTitle">Welcome back!</h2>
                 <p>Sign in with your authorized AGAPBAYAN account.</p>
             </header>
 

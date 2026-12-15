@@ -25,10 +25,10 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
 
     $adminItems = [];
     if ($isAdmin) {
-        $adminItems[] = ['label' => 'User Management', 'href' => 'admin.php?tab=users', 'icon' => 'fa-users-gear', 'active' => $currentScript === 'admin.php' && $currentTab === 'users'];
+        $adminItems[] = ['label' => 'User Management', 'href' => 'settings.php?tab=users', 'icon' => 'fa-users-gear', 'active' => $currentScript === 'settings.php' && $currentTab === 'users'];
     }
-    $adminItems[] = ['label' => 'Settings', 'href' => 'admin.php?tab=profile', 'icon' => 'fa-gear', 'active' => $currentScript === 'admin.php' && ($currentTab === '' || $currentTab === 'profile')];
-
+    $adminItems[] = ['label' => 'Settings', 'href' => 'settings.php?tab=details', 'icon' => 'fa-gear', 'active' => $currentScript === 'settings.php' && $currentTab !== 'users'];
+    
     $initial = strtoupper(mb_substr((string) ($user['name'] ?? 'U'), 0, 1, 'UTF-8'));
     $picPath = $user['profile_picture'] ?? '';
     $hasPic = $picPath !== '' && strpos($picPath, 'uploads/profile/') === 0 && is_file(dirname(__DIR__) . '/' . $picPath);
@@ -112,7 +112,7 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
                     </div>
                 </div>
 
-                <a href="admin.php?tab=profile" class="user-chip">
+                <a href="settings.php" class="user-chip">
                     <?php if ($hasPic): ?>
                         <img src="<?= htmlspecialchars($picPath) ?>" alt="Avatar" class="user-avatar-img">
                     <?php else: ?>

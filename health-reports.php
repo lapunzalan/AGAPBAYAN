@@ -390,8 +390,17 @@ function filter_args(array $f): array
 // Reads (all via fn_*)
 // ---------------------------------------------------------------------
 
+/** "REP-1000003", "#1000003" or "1000003" in the search box means a report number. */
+function searched_report_id(array $f): int
+{
+    return preg_match('/^(?:#|REP-?)?([0-9]{1,12})$/i', trim((string) ($f['q'] ?? '')), $m) ? (int) $m[1] : 0;
+}
+
 function fetch_report_count(array $f): int
 {
+    if ($id = searched_report_id($f)) {
+        return fetch_report($id) ? 1 : 0;
+    }
     [$ph, $vals] = filter_args($f);
     return (int) db_read(static function (PDO $pdo) use ($ph, $vals) {
         $st = $pdo->prepare("SELECT agapbayan.fn_count_health_reports({$ph})");
@@ -402,6 +411,10 @@ function fetch_report_count(array $f): int
 
 function fetch_report_page(array $f, int $limit, int $offset): array
 {
+    if ($id = searched_report_id($f)) {
+        $row = fetch_report($id);
+        return $row ? [$row] : [];
+    }
     [$ph, $vals] = filter_args($f);
     return db_read(static function (PDO $pdo) use ($ph, $vals, $limit, $offset) {
         $st = $pdo->prepare(
@@ -730,7 +743,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 $newId = create_report($userId, read_report_form(true));
                 unset($_SESSION['reports_totals']);
-                $_SESSION['reports_flash'] = "Health report #{$newId} created.";
+                $_SESSION['reports_flash'] = "Health report REP-{$newId} created.";
                 header('Location: health-reports.php');
                 exit;
 
@@ -741,7 +754,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 update_report($userId, $reportId, read_report_form(false));
                 unset($_SESSION['reports_totals']);
-                $_SESSION['reports_flash'] = "Health report #{$reportId} updated.";
+                $_SESSION['reports_flash'] = "Health report REP-{$reportId} updated.";
                 header('Location: ' . report_url($returnFilters, $returnPage));
                 exit;
 
@@ -755,7 +768,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 delete_report($userId, $reportId);
                 unset($_SESSION['reports_totals']);
-                $_SESSION['reports_flash'] = "Health report #{$reportId} deleted.";
+                $_SESSION['reports_flash'] = "Health report REP-{$reportId} deleted.";
                 header('Location: ' . report_url($returnFilters, $returnPage));
                 exit;
 
@@ -1107,7 +1120,7 @@ render_header('Health Reports');
     <form method="GET" class="report-filters">
         <div class="filter-field">
             <label for="fq">Search</label>
-            <input class="table-search" type="search" name="q" id="fq" maxlength="100" placeholder="Name, complaint, diagnosis..." value="<?= hr_h($filters['q'] ?? '') ?>">
+            <input class="table-search" type="search" name="q" id="fq" maxlength="100" placeholder="Report ID, complaint, diagnosis..." value="<?= hr_h($filters['q'] ?? '') ?>">
         </div>
         <div class="filter-field">
             <label for="fstatus">Status</label>
@@ -1164,7 +1177,7 @@ render_header('Health Reports');
                 <tr><td colspan="8" style="text-align:center;"><?= $hasFilters ? 'No reports match your search.' : 'No health reports recorded yet.' ?></td></tr>
             <?php else: foreach ($rows as $raw): $r = describe_report($raw); ?>
                 <tr>
-                    <td>#<?= (int) $r['id'] ?></td>
+                    <td>REP-<?= (int) $r['id'] ?></td>
                     <td><b><?= hr_h($r['resident']) ?></b></td>
                     <td><?= hr_h($r['service']) ?></td>
                     <td><?= hr_h($r['purok']) ?></td>
@@ -1362,7 +1375,7 @@ render_header('Health Reports');
                         b.addEventListener('click', () => {
                             hidden.value = item.id;
                             search.value = item.label;
-                            $('residentChosen').textContent = 'Selected resident ID ' + item.id;
+                            $('residentChosen').textContent = 'Selected resident RES-' + item.id;
                             closeList();
                         });
                         results.appendChild(b);
@@ -1400,7 +1413,7 @@ render_header('Health Reports');
 
     function fillModal(r) {
         showError('');
-        setText('modalReportTitle', 'Report #' + r.id);
+        setText('modalReportTitle', 'Report REP-' + r.id);
         setText('modalResident', r.resident);
         setText('modalPurok', r.purok);
         setText('modalRecordedBy', r.recorded_by);
@@ -1437,11 +1450,11 @@ render_header('Health Reports');
         modal.classList.add('active');
         modal.setAttribute('aria-hidden', 'false');
         document.body.classList.add('report-modal-open');
-        setText('modalReportTitle', 'Loading report #' + id + '...');
+        setText('modalReportTitle', 'Loading report REP-' + id + '...');
         try {
             fillModal(await getJson(endpoint + '?ajax=report&id=' + encodeURIComponent(id)));
         } catch (e) {
-            setText('modalReportTitle', 'Report #' + id);
+            setText('modalReportTitle', 'Report REP-' + id);
             showError(e.message);
         }
     }

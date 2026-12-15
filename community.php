@@ -219,7 +219,7 @@ function comm_render_audit(array $rows, string $title): void
         <h3><i class="fa-solid fa-clipboard-list"></i> <?= commEscape($title) ?></h3>
         <p class="cm-muted">Recorded automatically by database triggers. Entries cannot be edited or deleted.</p>
         <div class="cm-scroll"><table class="cm-table table">
-            <thead><tr><th>When</th><th>Action</th><th>Record</th><th>By</th><th>Details</th></tr></thead>
+            <thead><tr><th>When</th><th>Action</th><th>ID</th><th>By</th><th>Details</th></tr></thead>
             <tbody>
             <?php foreach ($rows as $a): ?>
                 <tr>
@@ -340,13 +340,38 @@ function comm_validate_announcement(array $in): array
 }
 
 /* ---------- POST handlers (each returns a flash message array) ---------- */
-function comm_post_residents(): array
+function comm_post_residents(bool $isAdmin): array
 {
-    if (($_POST['action'] ?? '') !== 'create') {
+    $action = (string) ($_POST['action'] ?? '');
+    if (!in_array($action, ['create', 'update', 'delete'], true)) {
         throw new InvalidArgumentException('Invalid action.');
     }
-    $in = comm_validate_resident($_POST);
     $actor = comm_actor_id();
+    $rid = (int) ($_POST['resident_id'] ?? 0);
+    if ($action !== 'create' && $rid < 1) {
+        throw new InvalidArgumentException('Resident not found.');
+    }
+
+    if ($action === 'delete') {
+        if (!$isAdmin) {
+            throw new InvalidArgumentException('Only administrators can delete residents.');
+        }
+        comm_write(function (PDO $pdo) use ($actor, $rid): void {
+            comm_exec($pdo, 'CALL sp_deactivate_resident(?::integer, ?::bigint)', [(string) $actor, (string) $rid]);
+        });
+        return ['msg' => "Resident RES-$rid deleted.", 'table' => 'residents', 'ref' => $rid];
+    }
+
+    $in = comm_validate_resident($_POST);
+    if ($action === 'update') {
+        comm_write(function (PDO $pdo) use ($in, $actor, $rid): void {
+            comm_exec($pdo,
+                'CALL sp_update_resident(?::integer, ?::bigint, ?::integer, ?::text, ?::text, ?::text, ?::text, ?::date, ?::text, ?::text, ?::text, ?::boolean)',
+                [(string) $actor, (string) $rid, $in['purok'], $in['first'], $in['middle'], $in['last'], $in['sex'], $in['birth'],
+                 $in['civil'], $in['contact'], $in['address'], $in['pwd']]);
+        });
+        return ['msg' => "Resident #$rid updated.", 'table' => 'residents', 'ref' => $rid];
+    }
 
     $id = comm_write(function (PDO $pdo) use ($in, $actor): int {
         $st = comm_exec($pdo,
@@ -463,7 +488,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         try {
             $_SESSION['community_flash'] = match ($tab) {
-                'residents'     => comm_post_residents(),
+                'residents'     => comm_post_residents($isAdmin),
                 'services'      => comm_post_services(),
                 'announcements' => comm_post_announcements($isAdmin),
             };
@@ -529,6 +554,20 @@ if ($tab === 'residents') {
         try { $audit = comm_audit('residents', null, 10); } catch (Throwable $e) { error_log('audit read failed: ' . $e->getMessage()); }
     }
 
+    // Edit mode: ?edit=ID fills the form with the saved record (or keeps what was typed after an error).
+    $editId = ($posted['action'] ?? '') === 'update' ? (int) ($posted['resident_id'] ?? 0) : (int) ($_GET['edit'] ?? 0);
+    if ($editId > 0 && !$posted && !$dbDown) {
+        try {
+            $posted = comm_fetch('SELECT * FROM fn_get_resident(?::bigint)', [(string) $editId])[0] ?? [];
+            if (!$posted) { $editId = 0; $error = 'That resident was not found.'; }
+        } catch (Throwable $e) {
+            error_log('resident load failed: ' . $e->getMessage());
+            $editId = 0;
+            $error = 'The resident could not be opened for editing.';
+        }
+    }
+    if (($posted['action'] ?? '') === 'delete') $posted = [];
+
     $pageUrl = static fn (int $p): string => 'community.php?' . http_build_query(array_filter(
         ['tab' => 'residents', 'q' => $q, 'purok' => $purokFilter, 'page' => $p > 1 ? $p : null], static fn ($v) => $v !== null && $v !== ''));
 
@@ -582,10 +621,11 @@ if ($tab === 'residents') {
         </form>
 
         <div class="cm-scroll"><table class="cm-table table">
-            <thead><tr><th>Name</th><th>Sex</th><th>Age</th><th>Birth date</th><th>Civil status</th><th>Contact</th><th>Purok</th><th></th></tr></thead>
+            <thead><tr><th>ID</th><th>Name</th><th>Sex</th><th>Age</th><th>Birth date</th><th>Civil status</th><th>Contact</th><th>Purok</th><th>Priority Group</th><th>Actions</th></tr></thead>
             <tbody>
             <?php foreach ($residents as $r): ?>
                 <tr>
+                    <td>RES-<?= (int) $r['resident_id'] ?></td>
                     <td><?= commEscape($r['full_name']) ?></td><td><?= commEscape($r['sex']) ?></td><td><?= (int) $r['age'] ?></td>
                     <td><?= commEscape(comm_fmt_ts($r['birth_date'] . ' 00:00:00+08', 'M j, Y')) ?></td>
                     <td><?= commEscape($r['civil_status']) ?></td><td><?= commEscape($r['contact_no'] ?: '—') ?></td>
@@ -593,10 +633,22 @@ if ($tab === 'residents') {
                     <td>
                         <?php if (comm_bool($r['is_pwd'])): ?><span class="cm-badge scheduled">PWD</span><?php endif; ?>
                         <?php if (comm_bool($r['is_senior'])): ?><span class="cm-badge draft">Senior</span><?php endif; ?>
+                        <?php if (!comm_bool($r['is_pwd']) && !comm_bool($r['is_senior'])): ?>–<?php endif; ?>
+                    </td>
+                    <td style="white-space:nowrap;">
+                        <a class="btn btn-primary btn-small" href="<?= commEscape($pageUrl($page) . '&edit=' . (int) $r['resident_id']) ?>">Edit</a>
+                        <?php if ($isAdmin): ?>
+                            <form method="post" action="community.php?tab=residents" style="display:inline;" onsubmit="return confirm('Delete resident RES-<?= (int) $r['resident_id'] ?>? Their health reports are kept.');">
+                                <input type="hidden" name="csrf_token" value="<?= commEscape($csrf) ?>">
+                                <input type="hidden" name="action" value="delete">
+                                <input type="hidden" name="resident_id" value="<?= (int) $r['resident_id'] ?>">
+                                <button type="submit" class="btn btn-danger btn-small">Delete</button>
+                            </form>
+                        <?php endif; ?>
                     </td>
                 </tr>
             <?php endforeach; ?>
-            <?php if (!$residents): ?><tr><td colspan="8">No residents match your search.</td></tr><?php endif; ?>
+            <?php if (!$residents): ?><tr><td colspan="10">No residents match your search.</td></tr><?php endif; ?>
             </tbody>
         </table></div>
         <div class="cm-pager">
@@ -610,17 +662,19 @@ if ($tab === 'residents') {
 
     <dialog id="resModal" class="svc-modal" aria-labelledby="resModalTitle">
         <div class="svc-modal-head">
-            <div><h2 id="resModalTitle">Add resident</h2><p>Saved through the registry procedure and audited automatically.</p></div>
+            <div><h2 id="resModalTitle"><?= $editId ? 'Edit resident RES-' . $editId : 'Add resident' ?></h2><p>Saved through the registry procedure and audited automatically.</p></div>
             <button type="button" class="svc-close" aria-label="Close" data-res-close><i class="fa-solid fa-xmark"></i></button>
         </div>
         <form method="post" action="community.php?tab=residents" id="resForm">
             <input type="hidden" name="csrf_token" value="<?= commEscape($csrf) ?>">
-            <input type="hidden" name="action" value="create">
+            <input type="hidden" name="action" value="<?= $editId ? 'update' : 'create' ?>">
+            <input type="hidden" name="resident_id" value="<?= $editId ?>">
             <div class="svc-modal-body"><div class="svc-fields">
                 <label>First name<input name="first_name" required maxlength="80" value="<?= commEscape($posted['first_name'] ?? '') ?>"></label>
                 <label>Middle name<input name="middle_name" maxlength="80" value="<?= commEscape($posted['middle_name'] ?? '') ?>"></label>
                 <label>Last name<input name="last_name" required maxlength="80" value="<?= commEscape($posted['last_name'] ?? '') ?>"></label>
                 <label>Sex<select class="form-select" name="sex" required>
+                    <option value="">Select sex</option>
                     <?php foreach (['M' => 'Male', 'F' => 'Female'] as $k => $v): ?><option value="<?= $k ?>" <?= ($posted['sex'] ?? '') === $k ? 'selected' : '' ?>><?= $v ?></option><?php endforeach; ?>
                 </select></label>
                 <label>Birth date<input type="date" name="birth_date" required min="1900-01-01" max="<?= date('Y-m-d') ?>" value="<?= commEscape($posted['birth_date'] ?? '') ?>"></label>
@@ -637,7 +691,7 @@ if ($tab === 'residents') {
             </div></div>
             <div class="svc-modal-footer">
                 <button type="button" class="btn btn-secondary" data-res-close>Cancel</button>
-                <button type="submit" class="btn btn-primary">Register resident</button>
+                <button type="submit" class="btn btn-primary"><?= $editId ? 'Save changes' : 'Register resident' ?></button>
             </div>
         </form>
     </dialog>
@@ -646,7 +700,8 @@ if ($tab === 'residents') {
         const modal = document.getElementById('resModal');
         document.getElementById('resAdd')?.addEventListener('click', () => modal.showModal());
         modal.querySelectorAll('[data-res-close]').forEach(b => b.addEventListener('click', () => modal.close()));
-        <?php if ($error && $posted): ?>modal.showModal();<?php endif; ?>
+        <?php if ($editId || ($error && $posted)): ?>modal.showModal();<?php endif; ?>
+        <?php if ($editId): ?>modal.addEventListener('close', () => { location.href = <?= json_encode($pageUrl($page)) ?>; });<?php endif; ?>
     })();
     </script>
     <?php endif; ?>

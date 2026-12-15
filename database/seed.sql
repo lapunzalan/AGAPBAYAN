@@ -60,6 +60,7 @@ ON CONFLICT (service_code) DO NOTHING;
 
 -- ---------------------------------------------------------------------
 -- 4. Residents: 25,000 (skipped if residents already exist)
+--    Every resident gets a middle initial and a contact number.
 -- ---------------------------------------------------------------------
 WITH cfg AS (
   SELECT
@@ -90,7 +91,7 @@ SELECT
   pk.ids[1 + floor(b.r_pk * cardinality(pk.ids))::int],
   CASE WHEN b.is_f THEN cfg.fem[1  + floor(b.r_fn * cardinality(cfg.fem))::int]
                    ELSE cfg.male[1 + floor(b.r_fn * cardinality(cfg.male))::int] END,
-  cfg.lastn[1 + floor(b.r_mn * cardinality(cfg.lastn))::int],
+  left(cfg.lastn[1 + floor(b.r_mn * cardinality(cfg.lastn))::int], 1),   -- middle INITIAL (one letter)
   cfg.lastn[1 + floor(b.r_ln * cardinality(cfg.lastn))::int],
   CASE WHEN b.is_f THEN 'F' ELSE 'M' END,
   current_date - b.age_days,
@@ -99,7 +100,7 @@ SELECT
        WHEN b.r_civ < 0.80 THEN 'Married'
        WHEN b.r_civ < 0.90 THEN 'Widowed'
        ELSE 'Separated' END,
-  CASE WHEN b.age_days >= 4380 THEN '09' || lpad(b.phone::text, 9, '0') END,   -- adults only (age >= 12)
+  '09' || lpad(b.phone::text, 9, '0'),   -- every resident has a contact number (required by the portal)
   ((b.g % 300) + 1)::text || ' ' || cfg.streets[1 + floor(b.r_st * cardinality(cfg.streets))::int]
       || ', Brgy. San Francisco, Santo Tomas, Batangas',
   (b.r_pwd < 0.02)

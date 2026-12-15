@@ -359,7 +359,7 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
                     <label for="email">Email address</label>
                     <div class="input-wrap">
                         <i class="input-icon fa-regular fa-envelope"></i>
-                        <input id="email" type="email" name="email" value="<?= $emailSafe ?>" placeholder="name@example.com" maxlength="160" autocomplete="username" required autofocus>
+                        <input id="email" type="email" name="email" value="<?= $emailSafe ?>" placeholder="name@example.com" maxlength="160" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="email" required autofocus>
                     </div>
                 </div>
 
@@ -367,7 +367,7 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
                     <label for="password">Password</label>
                     <div class="input-wrap">
                         <i class="input-icon fa-solid fa-lock"></i>
-                        <input class="form-control" id="password" type="password" name="password" placeholder="Enter your password" autocomplete="current-password" required>
+                        <input class="form-control" id="password" type="password" name="password" placeholder="Enter your password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required>
                         <button class="password-toggle" type="button" id="togglePassword" aria-label="Show password" aria-pressed="false">
                             <i class="fa-regular fa-eye"></i>
                         </button>
@@ -399,6 +399,15 @@ $errorSafe = htmlspecialchars($error, ENT_QUOTES, 'UTF-8');
             const password = document.getElementById('password');
             const toggle = document.getElementById('togglePassword');
             if (!password || !toggle) return;
+
+            // Browsers only offer to save credentials when the password field is a real
+            // password field at submit time, so switch it back if it was left visible.
+            const form = password.form;
+            if (form) {
+                form.addEventListener('submit', function () {
+                    password.type = 'password';
+                });
+            }
 
             toggle.addEventListener('click', function () {
                 const showPassword = password.type === 'password';

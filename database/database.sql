@@ -382,6 +382,35 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 
 -- ---------------------------------------------------------------------
+-- concern_reports : concerns submitted by residents through the public portal
+--   (guest.php "Report a Concern"). Rows are written ONLY by fn_submit_concern()
+--   and read by fn_my_concerns() (resident) / fn_list_concerns() (staff).
+--   The reference number shown to residents is 'CR-' + zero-padded concern_id.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS concern_reports (
+  concern_id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  reporter_name       varchar(120) NOT NULL,
+  reporter_birth_date date         NOT NULL,
+  contact_no          varchar(20),
+  category            varchar(30)  NOT NULL,
+  purok_id            integer      REFERENCES puroks (purok_id)       ON UPDATE CASCADE ON DELETE RESTRICT,
+  resident_id         bigint       REFERENCES residents (resident_id) ON UPDATE CASCADE ON DELETE SET NULL,
+  description         varchar(500) NOT NULL,
+  status              varchar(15)  NOT NULL DEFAULT 'Received',
+  public_note         varchar(300),
+  handled_by          integer      REFERENCES users (user_id)         ON UPDATE CASCADE ON DELETE SET NULL,
+  created_at          timestamptz  NOT NULL DEFAULT now(),
+  updated_at          timestamptz  NOT NULL DEFAULT now(),
+  CONSTRAINT ck_cr_name     CHECK (btrim(reporter_name) <> ''),
+  CONSTRAINT ck_cr_birth    CHECK (reporter_birth_date >= DATE '1900-01-01' AND reporter_birth_date <= current_date),
+  CONSTRAINT ck_cr_contact  CHECK (contact_no IS NULL OR contact_no ~ '^[0-9+() -]{7,20}$'),
+  CONSTRAINT ck_cr_category CHECK (category IN ('Fever','Cough','Flu-like symptoms','Diarrhea','Skin concern',
+                                                'Environmental concern','Other')),
+  CONSTRAINT ck_cr_desc     CHECK (char_length(btrim(description)) BETWEEN 10 AND 500),
+  CONSTRAINT ck_cr_status   CHECK (status IN ('Received','Under Review','Resolved','Closed'))
+);
+
+-- ---------------------------------------------------------------------
 -- Table documentation
 -- ---------------------------------------------------------------------
 COMMENT ON TABLE health_reports          IS 'High-volume health visit records (1M+ rows seeded by seed.sql).';
@@ -389,6 +418,40 @@ COMMENT ON COLUMN health_reports.purok_id IS 'Snapshot of resident purok at time
 COMMENT ON TABLE inventory_items         IS 'current_stock is maintained by trigger trg_inventory_txn_stock only.';
 COMMENT ON TABLE inventory_transactions  IS 'IN/RETURN add stock, OUT/DISPOSE remove stock.';
 COMMENT ON TABLE audit_log               IS 'Append-only. UPDATE/DELETE are blocked by trigger.';
+COMMENT ON TABLE concern_reports         IS 'Resident-submitted concerns (public portal). Written only via fn_submit_concern().';
+
+-- ---------------------------------------------------------------------
+-- Portal self-registration support (safe to re-run on an existing database)
+--   * concern_reports keeps the reporter's name in three parts
+--   * residents.sex becomes optional: a resident auto-registered from the
+--     public portal never gave a sex, so staff complete it later
+--   * residents.registered_via tells staff which records came from the portal
+--   * A missing middle name is stored as NULL (blank), never as 'N/A'
+-- ---------------------------------------------------------------------
+ALTER TABLE residents       ALTER COLUMN sex DROP NOT NULL;
+ALTER TABLE residents       ADD COLUMN IF NOT EXISTS registered_via       varchar(10) NOT NULL DEFAULT 'staff';
+ALTER TABLE concern_reports ADD COLUMN IF NOT EXISTS reporter_last_name   varchar(80);
+ALTER TABLE concern_reports ADD COLUMN IF NOT EXISTS reporter_first_name  varchar(80);
+ALTER TABLE concern_reports ADD COLUMN IF NOT EXISTS reporter_middle_name varchar(80);   -- middle INITIAL
+ALTER TABLE concern_reports ADD COLUMN IF NOT EXISTS address_line         varchar(200);  -- exact address / landmark
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                 WHERE conname = 'ck_res_via' AND conrelid = 'agapbayan.residents'::regclass) THEN
+    ALTER TABLE residents ADD CONSTRAINT ck_res_via CHECK (registered_via IN ('staff','portal'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                 WHERE conname = 'ck_cr_middle' AND conrelid = 'agapbayan.concern_reports'::regclass) THEN
+    ALTER TABLE concern_reports ADD CONSTRAINT ck_cr_middle
+      CHECK (reporter_middle_name IS NULL
+             OR (btrim(reporter_middle_name) <> '' AND lower(btrim(reporter_middle_name)) NOT IN ('n/a','na')));
+  END IF;
+END $$;
+
+COMMENT ON COLUMN residents.registered_via IS 'staff = entered by staff; portal = auto-registered from a public concern report (sex, civil status, purok to be completed by staff).';
+COMMENT ON COLUMN concern_reports.reporter_middle_name IS 'Middle INITIAL (one letter). NULL (blank) when the reporter has none; never stores N/A.';
+COMMENT ON COLUMN concern_reports.address_line IS 'Exact address / landmark given by the reporter. Required when no purok was chosen so staff can assign the purok later.';
 
 -- ---------------------------------------------------------------------
 -- Lock down: no PUBLIC access to anything. App roles have no table grants.
@@ -640,6 +703,15 @@ ROLLBACK;
 
 \endif
 
+-- =====================================================================
+-- G. concern_reports
+-- =====================================================================
+CREATE INDEX IF NOT EXISTS idx_cr_resident   ON concern_reports (resident_id) WHERE resident_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_cr_reporter   ON concern_reports (reporter_birth_date, lower(reporter_name));
+CREATE INDEX IF NOT EXISTS idx_cr_status     ON concern_reports (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cr_purok      ON concern_reports (purok_id) WHERE purok_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_cr_handled_by ON concern_reports (handled_by) WHERE handled_by IS NOT NULL;
+
 \timing off
 RESET ROLE;
 
@@ -664,6 +736,107 @@ SET search_path = agapbayan, public;
 CREATE OR REPLACE FUNCTION fn_escape_like(p_text text)
 RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE
 AS $$ SELECT replace(replace(replace(p_text, '\', '\\'), '%', '\%'), '_', '\_') $$;
+
+-- ---------------------------------------------------------------------
+-- Helper: normalise a middle INITIAL.
+--   blank / N/A / none  ->  NULL (blank in records)
+--   anything else       ->  its first letter, upper-case  ('s.' -> 'S', 'Santos' -> 'S')
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION fn_clean_middle(p_text text)
+RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE
+AS $$
+  SELECT CASE
+           WHEN nullif(btrim(coalesce(p_text, '')), '') IS NULL THEN NULL
+           WHEN lower(regexp_replace(btrim(p_text), '[\s./-]', '', 'g'))
+                IN ('na','none','nomiddlename','nomiddle','noinitial','nomiddleinitial') THEN NULL
+           ELSE nullif(upper(left(regexp_replace(btrim(p_text), '[^[:alpha:]]', '', 'g'), 1)), '')
+         END
+$$;
+
+-- ---------------------------------------------------------------------
+-- Find the resident for a portal report, or register a new one automatically.
+--   1. exact match on last + first + middle INITIAL + birth date -> that resident
+--   2. same last + first + birth date, different/blank middle:
+--        exactly one such resident                            -> that resident
+--        several                                              -> NULL (ambiguous: staff decide)
+--      (the resident login lookup ignores the middle name, so creating a
+--       second record here would make that login ambiguous)
+--   3. nobody matches                                         -> NEW resident (registered_via='portal')
+-- A new resident gets the chosen purok, or the inactive "Unassigned" purok; the
+-- address / landmark the reporter typed is saved so staff can assign the purok later.
+-- Called only from trigger trg_concern_reports_bi (runs as agap_owner).
+-- ---------------------------------------------------------------------
+DROP FUNCTION IF EXISTS fn_resolve_resident(text, text, text, date, text, integer);
+CREATE OR REPLACE FUNCTION fn_resolve_resident(
+  p_last_name text, p_first_name text, p_middle_initial text, p_birth_date date,
+  p_contact_no text DEFAULT NULL, p_purok_id integer DEFAULT NULL, p_address_line text DEFAULT NULL)
+RETURNS bigint
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+DECLARE
+  v_last    text := btrim(coalesce(p_last_name, ''));
+  v_first   text := btrim(coalesce(p_first_name, ''));
+  v_mid     text := fn_clean_middle(p_middle_initial);
+  v_addr    text := nullif(btrim(coalesce(p_address_line, '')), '');
+  v_id      bigint;
+  v_n       integer;
+  v_purok   integer;
+  v_contact text;
+BEGIN
+  IF v_last = '' OR v_first = '' OR p_birth_date IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  -- Serialise first-time submissions of the same person so two simultaneous
+  -- reports cannot create two resident rows.
+  PERFORM pg_advisory_xact_lock(hashtextextended(lower(v_last || '|' || v_first || '|' || p_birth_date::text), 0));
+
+  SELECT r.resident_id INTO v_id
+  FROM   residents r
+  WHERE  r.is_active
+    AND  lower(r.last_name)  = lower(v_last)
+    AND  lower(r.first_name) = lower(v_first)
+    AND  r.birth_date        = p_birth_date
+    AND  upper(left(coalesce(r.middle_name, ''), 1)) = coalesce(v_mid, '')
+  ORDER  BY r.resident_id
+  LIMIT  1;
+  IF FOUND THEN
+    RETURN v_id;
+  END IF;
+
+  SELECT count(*), min(r.resident_id) INTO v_n, v_id
+  FROM   residents r
+  WHERE  r.is_active
+    AND  lower(r.last_name)  = lower(v_last)
+    AND  lower(r.first_name) = lower(v_first)
+    AND  r.birth_date        = p_birth_date;
+  IF v_n = 1 THEN
+    RETURN v_id;
+  ELSIF v_n > 1 THEN
+    RETURN NULL;
+  END IF;
+
+  -- New resident
+  SELECT p.purok_id INTO v_purok FROM puroks p WHERE p.purok_id = p_purok_id;
+  IF v_purok IS NULL THEN
+    INSERT INTO puroks (purok_name, description, is_active)
+    VALUES ('Unassigned', 'Residents registered from the public portal without a purok', false)
+    ON CONFLICT (purok_name) DO NOTHING;
+    SELECT p.purok_id INTO v_purok FROM puroks p WHERE p.purok_name = 'Unassigned';
+  END IF;
+
+  v_contact := CASE WHEN p_contact_no ~ '^[0-9+() -]{7,20}$' THEN p_contact_no END;
+
+  BEGIN
+    INSERT INTO residents (purok_id, first_name, middle_name, last_name, sex, birth_date,
+                           contact_no, address_line, registered_via)
+    VALUES (v_purok, v_first, v_mid, v_last, NULL, p_birth_date, v_contact, v_addr, 'portal')
+    RETURNING resident_id INTO v_id;
+  EXCEPTION WHEN check_violation THEN
+    RETURN NULL;          -- implausible data: keep the concern, just do not register
+  END;
+  RETURN v_id;
+END $$;
 
 -- ---------------------------------------------------------------------
 -- AUTH: credential lookup for login.php (role: agap_auth)
@@ -728,7 +901,7 @@ AS $$
     AND (p_purok_id IS NULL OR r.purok_id = p_purok_id)
     AND (nullif(btrim(p_query), '') IS NULL
          OR lower(r.first_name || ' ' || r.last_name) LIKE '%' || lower(fn_escape_like(btrim(p_query))) || '%')
-  ORDER  BY r.last_name, r.first_name, r.resident_id
+  ORDER  BY r.resident_id
   LIMIT  LEAST(GREATEST(COALESCE(p_limit, 50), 1), 200)
   OFFSET GREATEST(COALESCE(p_offset, 0), 0)
 $$;
@@ -805,7 +978,7 @@ BEGIN
        JOIN health_services s ON s.service_id  = h.service_id
        JOIN users           u ON u.user_id     = h.recorded_by'
     || v_where ||
-    ' ORDER BY h.visit_date DESC, h.report_id DESC LIMIT $8 OFFSET $9'
+    ' ORDER BY h.report_id ASC LIMIT $8 OFFSET $9'
     USING p_resident_id, p_purok_id, p_service_id, p_status, p_date_from, p_date_to, v_pat, v_limit, v_offset;
 END $$;
 
@@ -1078,6 +1251,130 @@ AS $$
   LIMIT  LEAST(GREATEST(COALESCE(p_limit, 100), 1), 1000)
 $$;
 
+-- ---------------------------------------------------------------------
+-- CONCERNS (public portal)
+-- ---------------------------------------------------------------------
+-- Active puroks for the "Area" dropdown (role: agap_guest)
+CREATE OR REPLACE FUNCTION fn_list_puroks()
+RETURNS TABLE (purok_id integer, purok_name text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+  SELECT p.purok_id, p.purok_name::text FROM puroks p WHERE p.is_active ORDER BY p.purok_id
+$$;
+
+-- Submit a concern (role: agap_guest). Validates again server-side, limits each
+-- reporter to 5 concerns per day, and returns the reference number.
+--   * middle INITIAL: one letter, or NULL (blank) when none / N/A
+--   * contact number is required
+--   * purok is optional, but then an exact address / landmark is required so
+--     staff can work out the purok later (sp_assign_concern_purok)
+-- Trigger trg_concern_reports_bi then links the report to the matching resident
+-- or registers a new resident automatically (see fn_resolve_resident).
+-- Call inside a transaction (pg_write) so a failover never double-writes.
+DROP FUNCTION IF EXISTS fn_submit_concern(text, date, text, text, integer, text, bigint);
+DROP FUNCTION IF EXISTS fn_submit_concern(text, text, text, date, text, text, integer, text, bigint);
+CREATE OR REPLACE FUNCTION fn_submit_concern(
+  p_last_name text, p_first_name text, p_middle_initial text, p_birth_date date, p_contact_no text,
+  p_category text, p_purok_id integer, p_address_line text, p_description text, p_resident_id bigint DEFAULT NULL)
+RETURNS TABLE (out_concern_id bigint, out_reference_no text)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+DECLARE
+  v_id      bigint;
+  v_last    text := btrim(coalesce(p_last_name, ''));
+  v_first   text := btrim(coalesce(p_first_name, ''));
+  v_mid     text := fn_clean_middle(p_middle_initial);
+  v_contact text := btrim(coalesce(p_contact_no, ''));
+  v_addr    text := nullif(btrim(coalesce(p_address_line, '')), '');
+  v_name    text;
+BEGIN
+  IF v_last = '' OR v_first = '' THEN
+    RAISE EXCEPTION 'First and last name are required' USING ERRCODE = '22023';
+  END IF;
+  IF v_contact !~ '^[0-9+() -]{7,20}$' THEN
+    RAISE EXCEPTION 'A valid contact number is required' USING ERRCODE = '22023';
+  END IF;
+  IF p_purok_id IS NULL AND char_length(coalesce(v_addr, '')) < 5 THEN
+    RAISE EXCEPTION 'Provide your purok or an exact address / landmark' USING ERRCODE = '22023';
+  END IF;
+  v_name := concat_ws(' ', v_first, CASE WHEN v_mid IS NOT NULL THEN v_mid || '.' END, v_last);
+
+  IF (SELECT count(*) FROM concern_reports c
+      WHERE  lower(c.reporter_name) = lower(v_name)
+        AND  c.reporter_birth_date  = p_birth_date
+        AND  c.created_at > now() - interval '1 day') >= 5 THEN
+    RAISE EXCEPTION 'Too many concerns submitted today' USING ERRCODE = '54000';
+  END IF;
+
+  INSERT INTO concern_reports (reporter_name, reporter_last_name, reporter_first_name, reporter_middle_name,
+                               reporter_birth_date, contact_no, category, purok_id, address_line,
+                               resident_id, description)
+  VALUES (v_name, v_last, v_first, v_mid,
+          p_birth_date, v_contact, p_category, p_purok_id, v_addr, p_resident_id, btrim(p_description))
+  RETURNING concern_id INTO v_id;
+
+  RETURN QUERY SELECT v_id, ('CR-' || lpad(v_id::text, 6, '0'))::text;
+END $$;
+
+-- Track ONE report by reference number (role: agap_guest).
+-- The reporter's birth date must match, so sequential reference numbers cannot
+-- be used to browse other people's reports. Returns status info only: the
+-- description and the reporter's name/contact are never exposed.
+CREATE OR REPLACE FUNCTION fn_track_concern(p_reference_no text, p_birth_date date)
+RETURNS TABLE (reference_no text, category text, purok_name text, status text,
+               public_note text, created_at timestamptz, updated_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+  SELECT ('CR-' || lpad(c.concern_id::text, 6, '0'))::text, c.category::text, p.purok_name::text,
+         c.status::text, c.public_note::text, c.created_at, c.updated_at
+  FROM   concern_reports c LEFT JOIN puroks p ON p.purok_id = c.purok_id
+  WHERE  c.concern_id = CASE WHEN upper(btrim(p_reference_no)) ~ '^CR-[0-9]{1,12}$'
+                             THEN substring(upper(btrim(p_reference_no)) from 4)::bigint END
+    AND  c.reporter_birth_date = p_birth_date
+$$;
+
+-- A verified resident's own concerns (role: agap_resident_auth).
+-- Matches the concern to the resident by resident_id, or by the same name + birth date.
+CREATE OR REPLACE FUNCTION fn_my_concerns(p_resident_id bigint)
+RETURNS TABLE (reference_no text, category text, purok_name text, description text,
+               status text, public_note text, created_at timestamptz, updated_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+  SELECT ('CR-' || lpad(c.concern_id::text, 6, '0'))::text, c.category::text, p.purok_name::text,
+         c.description, c.status::text, c.public_note::text, c.created_at, c.updated_at
+  FROM   residents r
+  JOIN   concern_reports c
+         ON  c.resident_id = r.resident_id
+         OR (c.reporter_birth_date = r.birth_date
+             AND lower(c.reporter_name) IN (
+                   lower(r.first_name || ' ' || r.last_name),
+                   lower(r.first_name || ' ' || COALESCE(r.middle_name || ' ', '') || r.last_name)))
+  LEFT   JOIN puroks p ON p.purok_id = c.purok_id
+  WHERE  r.resident_id = p_resident_id AND r.is_active
+  ORDER  BY c.created_at DESC, c.concern_id DESC
+  LIMIT  50
+$$;
+
+-- Staff work queue (health workers and admins), newest first, paged.
+DROP FUNCTION IF EXISTS fn_list_concerns(text, integer, integer);
+CREATE OR REPLACE FUNCTION fn_list_concerns(
+  p_status text DEFAULT NULL, p_limit integer DEFAULT 50, p_offset integer DEFAULT 0)
+RETURNS TABLE (concern_id bigint, reference_no text, reporter_name text, reporter_birth_date date,
+               contact_no text, category text, purok_name text, description text, status text,
+               public_note text, created_at timestamptz, updated_at timestamptz, reporter_address text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+  SELECT c.concern_id, ('CR-' || lpad(c.concern_id::text, 6, '0'))::text, c.reporter_name::text,
+         c.reporter_birth_date, c.contact_no::text, c.category::text, p.purok_name::text,
+         c.description, c.status::text, c.public_note::text, c.created_at, c.updated_at,
+         c.address_line::text
+  FROM   concern_reports c LEFT JOIN puroks p ON p.purok_id = c.purok_id
+  WHERE  p_status IS NULL OR c.status = p_status
+  ORDER  BY c.created_at DESC, c.concern_id DESC
+  LIMIT  LEAST(GREATEST(COALESCE(p_limit, 50), 1), 200)
+  OFFSET GREATEST(COALESCE(p_offset, 0), 0)
+$$;
+
 -- =====================================================================
 -- GRANTS (least privilege)
 -- =====================================================================
@@ -1092,6 +1389,13 @@ GRANT EXECUTE ON FUNCTION fn_public_announcements     TO agap_resident_auth;
 GRANT EXECUTE ON FUNCTION fn_public_announcements     TO agap_guest;
 GRANT EXECUTE ON FUNCTION fn_list_services            TO agap_guest;
 GRANT EXECUTE ON FUNCTION fn_purok_summary            TO agap_guest;
+GRANT EXECUTE ON FUNCTION fn_list_puroks              TO agap_guest;
+GRANT EXECUTE ON FUNCTION fn_submit_concern           TO agap_guest;
+GRANT EXECUTE ON FUNCTION fn_track_concern             TO agap_guest;
+-- resident portal: a verified resident reads only their own concerns
+GRANT EXECUTE ON FUNCTION fn_my_concerns              TO agap_resident_auth;
+-- staff: concern work queue
+GRANT EXECUTE ON FUNCTION fn_list_concerns            TO agap_health_worker;
 -- health workers
 GRANT EXECUTE ON FUNCTION fn_search_residents, fn_search_health_reports, fn_count_health_reports,
                           fn_get_health_report, fn_dashboard_summary, fn_purok_summary,
@@ -1101,6 +1405,8 @@ GRANT EXECUTE ON FUNCTION fn_search_residents, fn_search_health_reports, fn_coun
       TO agap_health_worker;
 -- admin: everything defined so far (+ audit trail and admin announcement list)
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA agapbayan TO agap_admin;
+-- internal helpers: only triggers / definer functions (running as agap_owner) call these
+REVOKE EXECUTE ON FUNCTION fn_resolve_resident, fn_clean_middle FROM agap_admin;
 -- (fn_escape_like and fn_hr_where are internal helpers: they run inside
 --  SECURITY DEFINER functions as agap_owner, so callers need no grant.)
 
@@ -1707,9 +2013,54 @@ EXCEPTION
       USING ERRCODE = '23514';
 END $$;
 
+-- ---------------------------------------------------------------------
+-- Concerns: staff update the status (and an optional note the resident can see)
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE PROCEDURE sp_update_concern_status(
+  p_actor integer, p_concern_id bigint, p_status text, p_public_note text DEFAULT NULL)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+BEGIN
+  PERFORM fn_require_role(p_actor, 'admin', 'health_worker');
+  UPDATE concern_reports
+  SET status      = p_status,
+      public_note = COALESCE(nullif(btrim(p_public_note), ''), public_note),
+      handled_by  = p_actor
+  WHERE concern_id = p_concern_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Concern % not found', p_concern_id USING ERRCODE = 'P0002';
+  END IF;
+EXCEPTION
+  WHEN check_violation THEN
+    RAISE EXCEPTION 'Invalid concern status: %', SQLERRM USING ERRCODE = '23514';
+END $$;
+
 -- =====================================================================
 -- GRANTS (least privilege)
 -- =====================================================================
+-- Staff place a concern (and a portal-registered resident still in the
+-- "Unassigned" purok) into the correct purok, using the address the reporter gave.
+CREATE OR REPLACE PROCEDURE sp_assign_concern_purok(p_actor integer, p_concern_id bigint, p_purok_id integer)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+DECLARE
+  v_res bigint;
+BEGIN
+  PERFORM fn_require_role(p_actor, 'admin', 'health_worker');
+  IF NOT EXISTS (SELECT 1 FROM puroks WHERE purok_id = p_purok_id AND is_active) THEN
+    RAISE EXCEPTION 'Purok % does not exist or is inactive', p_purok_id USING ERRCODE = '23503';
+  END IF;
+  UPDATE concern_reports SET purok_id = p_purok_id, handled_by = p_actor
+  WHERE  concern_id = p_concern_id
+  RETURNING resident_id INTO v_res;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Concern % not found', p_concern_id USING ERRCODE = 'P0002';
+  END IF;
+  UPDATE residents r SET purok_id = p_purok_id
+  WHERE  r.resident_id = v_res AND r.registered_via = 'portal'
+    AND  r.purok_id IN (SELECT purok_id FROM puroks WHERE purok_name = 'Unassigned');
+END $$;
+
 REVOKE ALL ON ALL PROCEDURES IN SCHEMA agapbayan FROM PUBLIC;
 REVOKE ALL ON FUNCTION fn_require_role FROM PUBLIC;           -- internal helper only
 
@@ -1717,7 +2068,8 @@ GRANT EXECUTE ON PROCEDURE sp_record_login TO agap_auth;
 
 GRANT EXECUTE ON PROCEDURE sp_create_resident, sp_update_resident, sp_create_health_report, sp_update_health_report,
                            sp_create_announcement, sp_update_announcement,
-                           sp_create_inventory_item, sp_update_inventory_item, sp_create_inventory_txn
+                           sp_create_inventory_item, sp_update_inventory_item, sp_create_inventory_txn,
+                           sp_update_concern_status, sp_assign_concern_purok
       TO agap_health_worker;
 
 GRANT EXECUTE ON ALL PROCEDURES IN SCHEMA agapbayan TO agap_admin;
@@ -1798,6 +2150,7 @@ RESET ROLE;
 --   trg_inventory_txn_stock  AFTER  I/U/D    atomic stock adjustment, no negative stock
 --   trg_inventory_low_stock  AFTER  UPDATE   NOTIFY when an item crosses reorder level
 --   trg_announcements_biu    BEFORE I/U      auto publish_at
+--   trg_concern_reports_bi   BEFORE INSERT   clean name, link or auto-register the resident
 SET ROLE agap_owner;
 SET search_path = agapbayan, public;
 
@@ -1816,7 +2169,7 @@ DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['puroks','users','residents','health_services','health_reports',
-                           'inventory_items','inventory_transactions','announcements']
+                           'inventory_items','inventory_transactions','announcements','concern_reports']
   LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS trg_%s_updated_at ON agapbayan.%I', t, t);
     EXECUTE format('CREATE TRIGGER trg_%s_updated_at BEFORE UPDATE ON agapbayan.%I
@@ -1881,7 +2234,7 @@ BEGIN
         ('puroks','purok_id'), ('users','user_id'), ('residents','resident_id'),
         ('health_services','service_id'), ('health_reports','report_id'),
         ('inventory_items','item_id'), ('inventory_transactions','txn_id'),
-        ('announcements','announcement_id')) AS v(tbl, pk)
+        ('announcements','announcement_id'), ('concern_reports','concern_id')) AS v(tbl, pk)
   LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS trg_%s_audit ON agapbayan.%I', r.tbl, r.tbl);
     EXECUTE format('CREATE TRIGGER trg_%s_audit AFTER INSERT OR UPDATE OR DELETE ON agapbayan.%I
@@ -2068,11 +2421,45 @@ CREATE TRIGGER trg_announcements_biu
   FOR EACH ROW EXECUTE FUNCTION trg_announcements_biu();
 
 -- =====================================================================
+-- 5b. concern_reports: tidy the name and link / auto-register the resident
+--     * trims the name parts, keeps the middle INITIAL (one letter) or NULL when blank / N/A
+--     * rebuilds reporter_name = first [M.] last
+--     * when no resident was supplied, fn_resolve_resident() finds the exact
+--       match or creates a NEW resident (registered_via = 'portal')
+-- =====================================================================
+CREATE OR REPLACE FUNCTION trg_concern_reports_bi() RETURNS trigger
+LANGUAGE plpgsql SET search_path = agapbayan, public, pg_temp
+AS $$
+BEGIN
+  NEW.reporter_last_name   := nullif(btrim(coalesce(NEW.reporter_last_name,  '')), '');
+  NEW.reporter_first_name  := nullif(btrim(coalesce(NEW.reporter_first_name, '')), '');
+  NEW.reporter_middle_name := fn_clean_middle(NEW.reporter_middle_name);   -- one letter or NULL
+  NEW.address_line         := nullif(btrim(coalesce(NEW.address_line, '')), '');
+
+  IF NEW.reporter_last_name IS NOT NULL AND NEW.reporter_first_name IS NOT NULL THEN
+    NEW.reporter_name := concat_ws(' ', NEW.reporter_first_name,
+                                   CASE WHEN NEW.reporter_middle_name IS NOT NULL THEN NEW.reporter_middle_name || '.' END,
+                                   NEW.reporter_last_name);
+    IF NEW.resident_id IS NULL THEN
+      NEW.resident_id := fn_resolve_resident(NEW.reporter_last_name, NEW.reporter_first_name,
+                                             NEW.reporter_middle_name, NEW.reporter_birth_date,
+                                             NEW.contact_no, NEW.purok_id, NEW.address_line);
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_concern_reports_bi ON concern_reports;
+CREATE TRIGGER trg_concern_reports_bi
+  BEFORE INSERT ON concern_reports
+  FOR EACH ROW EXECUTE FUNCTION trg_concern_reports_bi();
+
+-- =====================================================================
 -- 6. Lock down trigger/helper functions (they are never called directly)
 -- =====================================================================
 REVOKE ALL ON FUNCTION trg_set_updated_at, trg_audit_log, trg_audit_log_immutable, trg_health_reports_biu,
                        trg_inventory_txn_validate, trg_inventory_txn_stock, trg_inventory_low_stock,
-                       trg_announcements_biu, fn_txn_delta, fn_apply_stock_delta
+                       trg_announcements_biu, trg_concern_reports_bi, fn_txn_delta, fn_apply_stock_delta
   FROM PUBLIC;
 
 -- =====================================================================
@@ -2180,3 +2567,230 @@ FROM   information_schema.triggers
 WHERE  trigger_schema = 'agapbayan'
 GROUP  BY event_object_table, trigger_name, action_timing
 ORDER  BY 1, 2;
+
+-- #####################################################################
+-- ONLINE CONCERNS: save sex, and one number for the resident and the health report
+-- Run from this line to the end of the file (safe to run again).
+-- #####################################################################
+SET ROLE agap_owner;
+SET search_path = agapbayan, public;
+
+ALTER TABLE concern_reports ADD COLUMN IF NOT EXISTS report_id bigint
+  REFERENCES health_reports (report_id) ON UPDATE CASCADE ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_cr_report ON concern_reports (report_id);
+
+-- Creates (or links) the health report of one concern
+CREATE OR REPLACE FUNCTION fn_concern_to_report(p_concern_id bigint) RETURNS void
+LANGUAGE plpgsql SET search_path = agapbayan, public, pg_temp
+AS $$
+DECLARE
+  c          concern_reports%ROWTYPE;
+  v_report   bigint;
+  v_service  integer;
+  v_user     integer;
+BEGIN
+  SELECT * INTO c FROM concern_reports WHERE concern_id = p_concern_id;
+  IF c.report_id IS NOT NULL OR c.resident_id IS NULL THEN RETURN; END IF;
+
+  -- a report made by the earlier version of this script: link it, do not duplicate
+  SELECT h.report_id INTO v_report FROM health_reports h
+  WHERE  h.resident_id = c.resident_id
+    AND  h.remarks = 'Submitted online (CR-' || lpad(c.concern_id::text, 6, '0') || ')'
+  LIMIT  1;
+
+  IF v_report IS NULL THEN
+    SELECT service_id INTO v_service FROM health_services WHERE is_active
+    ORDER BY (service_code = 'CONSULT') DESC, service_id LIMIT 1;
+    SELECT user_id INTO v_user FROM users WHERE is_active
+    ORDER BY (role = 'admin') DESC, user_id LIMIT 1;
+    IF v_service IS NULL OR v_user IS NULL THEN RETURN; END IF;
+
+    INSERT INTO health_reports (resident_id, purok_id, service_id, recorded_by, visit_date,
+                                chief_complaint, status, remarks)
+    SELECT r.resident_id, r.purok_id, v_service, v_user, LEAST(c.created_at::date, current_date),
+           left(c.category || ' - ' || c.description, 200), 'Pending',
+           concat_ws('. ', 'Submitted online', 'Contact: ' || c.contact_no, 'Address: ' || c.address_line)
+    FROM   residents r WHERE r.resident_id = c.resident_id
+    RETURNING report_id INTO v_report;
+  END IF;
+
+  UPDATE concern_reports SET report_id = v_report WHERE concern_id = p_concern_id;
+END $$;
+
+CREATE OR REPLACE FUNCTION trg_concern_reports_ai() RETURNS trigger
+LANGUAGE plpgsql SET search_path = agapbayan, public, pg_temp
+AS $$
+DECLARE
+  v_sex text := current_setting('agapbayan.sex', true);   -- set by guest.php
+BEGIN
+  IF v_sex IN ('M', 'F') THEN
+    UPDATE residents SET sex = v_sex WHERE resident_id = NEW.resident_id AND sex IS NULL;
+  END IF;
+  -- civil status applies to a resident registered by this submission (never overwrites saved records)
+  IF current_setting('agapbayan.civil', true) IN ('Single', 'Married', 'Widowed', 'Separated') THEN
+    UPDATE residents SET civil_status = current_setting('agapbayan.civil', true)
+    WHERE  resident_id = NEW.resident_id AND registered_via = 'portal' AND created_at = now();
+  END IF;
+  PERFORM fn_concern_to_report(NEW.concern_id);
+  RETURN NULL;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_concern_reports_ai ON concern_reports;
+CREATE TRIGGER trg_concern_reports_ai
+  AFTER INSERT ON concern_reports
+  FOR EACH ROW EXECUTE FUNCTION trg_concern_reports_ai();
+
+REVOKE ALL ON FUNCTION fn_concern_to_report(bigint), trg_concern_reports_ai() FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION fn_submit_concern(
+  p_last_name text, p_first_name text, p_middle_initial text, p_birth_date date, p_contact_no text,
+  p_category text, p_purok_id integer, p_address_line text, p_description text, p_resident_id bigint DEFAULT NULL)
+RETURNS TABLE (out_concern_id bigint, out_reference_no text)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+DECLARE
+  v_id      bigint;
+  v_last    text := btrim(coalesce(p_last_name, ''));
+  v_first   text := btrim(coalesce(p_first_name, ''));
+  v_mid     text := fn_clean_middle(p_middle_initial);
+  v_contact text := btrim(coalesce(p_contact_no, ''));
+  v_addr    text := nullif(btrim(coalesce(p_address_line, '')), '');
+  v_name    text;
+  v_report  bigint;
+BEGIN
+  IF v_last = '' OR v_first = '' THEN
+    RAISE EXCEPTION 'First and last name are required' USING ERRCODE = '22023';
+  END IF;
+  IF v_contact !~ '^[0-9+() -]{7,20}$' THEN
+    RAISE EXCEPTION 'A valid contact number is required' USING ERRCODE = '22023';
+  END IF;
+  IF p_purok_id IS NULL AND char_length(coalesce(v_addr, '')) < 5 THEN
+    RAISE EXCEPTION 'Provide your purok or an exact address / landmark' USING ERRCODE = '22023';
+  END IF;
+  v_name := concat_ws(' ', v_first, CASE WHEN v_mid IS NOT NULL THEN v_mid || '.' END, v_last);
+
+  IF (SELECT count(*) FROM concern_reports c
+      WHERE  lower(c.reporter_name) = lower(v_name)
+        AND  c.reporter_birth_date  = p_birth_date
+        AND  c.created_at > now() - interval '1 day') >= 5 THEN
+    RAISE EXCEPTION 'Too many concerns submitted today' USING ERRCODE = '54000';
+  END IF;
+
+  INSERT INTO concern_reports (reporter_name, reporter_last_name, reporter_first_name, reporter_middle_name,
+                               reporter_birth_date, contact_no, category, purok_id, address_line,
+                               resident_id, description)
+  VALUES (v_name, v_last, v_first, v_mid,
+          p_birth_date, v_contact, p_category, p_purok_id, v_addr, p_resident_id, btrim(p_description))
+  RETURNING concern_id INTO v_id;
+
+  -- the AFTER INSERT trigger has made the health report by now
+  SELECT c.report_id INTO v_report FROM concern_reports c WHERE c.concern_id = v_id;
+  RETURN QUERY SELECT v_id, COALESCE('#' || v_report, 'CR-' || lpad(v_id::text, 6, '0'));
+END $$;
+
+-- Guests identify a report by reference number + last and first name (no birthday).
+-- Works for resident-submitted concerns AND for health reports entered by staff:
+-- a staff report matches the resident's own name; a concern also matches the name typed in the form.
+DROP FUNCTION IF EXISTS fn_track_concern(text, date);
+CREATE OR REPLACE FUNCTION fn_track_concern(p_reference_no text, p_last_name text, p_first_name text)
+RETURNS TABLE (reference_no text, category text, purok_name text, status text,
+               public_note text, created_at timestamptz, updated_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+  WITH ref AS (
+    SELECT CASE
+             WHEN btrim(p_reference_no) ~ '^#?[0-9]{1,12}$'
+               THEN ltrim(btrim(p_reference_no), '#')::bigint
+             WHEN upper(btrim(p_reference_no)) ~ '^CR-[0-9]{1,12}$'     -- numbers given out earlier
+               THEN (SELECT c0.report_id FROM concern_reports c0
+                     WHERE c0.concern_id = substring(upper(btrim(p_reference_no)) from 4)::bigint)
+           END AS report_id,
+           CASE WHEN upper(btrim(p_reference_no)) ~ '^CR-[0-9]{1,12}$'
+                THEN substring(upper(btrim(p_reference_no)) from 4)::bigint END AS concern_id
+  )
+  -- 1) anything that has a health report (staff-entered or created from a concern)
+  SELECT ('#' || h.report_id)::text,
+         COALESCE(c.category, s.service_name)::text,
+         COALESCE(p.purok_name, hp.purok_name)::text,
+         CASE h.status WHEN 'Pending' THEN 'Received' WHEN 'In Progress' THEN 'Under Review'
+                       WHEN 'Completed' THEN 'Resolved' WHEN 'Referred' THEN 'Resolved'
+                       WHEN 'Cancelled' THEN 'Closed' ELSE h.status::text END,
+         c.public_note::text,
+         COALESCE(c.created_at, h.created_at),
+         GREATEST(c.updated_at, h.updated_at)
+  FROM   ref
+  JOIN   health_reports h        ON h.report_id = ref.report_id
+  JOIN   residents r             ON r.resident_id = h.resident_id
+  JOIN   health_services s       ON s.service_id = h.service_id
+  LEFT   JOIN concern_reports c  ON c.report_id = h.report_id
+  LEFT   JOIN puroks p           ON p.purok_id = c.purok_id
+  LEFT   JOIN puroks hp          ON hp.purok_id = h.purok_id
+  WHERE  (lower(btrim(r.last_name)) = lower(btrim(p_last_name)) AND lower(btrim(r.first_name)) = lower(btrim(p_first_name)))
+     OR  (lower(btrim(c.reporter_last_name)) = lower(btrim(p_last_name)) AND lower(btrim(c.reporter_first_name)) = lower(btrim(p_first_name)))
+  UNION ALL
+  -- 2) concerns that have no health report (yet)
+  SELECT ('CR-' || lpad(c.concern_id::text, 6, '0'))::text, c.category::text, p.purok_name::text,
+         c.status::text, c.public_note::text, c.created_at, c.updated_at
+  FROM   ref
+  JOIN   concern_reports c ON c.concern_id = ref.concern_id AND c.report_id IS NULL
+  LEFT   JOIN puroks p ON p.purok_id = c.purok_id
+  WHERE  lower(btrim(c.reporter_last_name))  = lower(btrim(p_last_name))
+    AND  lower(btrim(c.reporter_first_name)) = lower(btrim(p_first_name))
+$$;
+GRANT EXECUTE ON FUNCTION fn_track_concern(text, text, text) TO agap_guest;
+
+CREATE OR REPLACE FUNCTION fn_my_concerns(p_resident_id bigint)
+RETURNS TABLE (reference_no text, category text, purok_name text, description text,
+               status text, public_note text, created_at timestamptz, updated_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+  SELECT COALESCE('#' || c.report_id, 'CR-' || lpad(c.concern_id::text, 6, '0')), c.category::text, p.purok_name::text,
+         c.description, CASE h.status WHEN 'Pending' THEN 'Received' WHEN 'In Progress' THEN 'Under Review'
+                       WHEN 'Completed' THEN 'Resolved' WHEN 'Referred' THEN 'Resolved'
+                       WHEN 'Cancelled' THEN 'Closed' ELSE c.status::text END, c.public_note::text, c.created_at, GREATEST(c.updated_at, h.updated_at)
+  FROM   residents r
+  JOIN   concern_reports c
+         ON  c.resident_id = r.resident_id
+         OR (c.reporter_birth_date = r.birth_date
+             AND lower(c.reporter_name) IN (
+                   lower(r.first_name || ' ' || r.last_name),
+                   lower(r.first_name || ' ' || COALESCE(r.middle_name || ' ', '') || r.last_name)))
+  LEFT JOIN health_reports h ON h.report_id = c.report_id
+  LEFT   JOIN puroks p ON p.purok_id = c.purok_id
+  WHERE  r.resident_id = p_resident_id AND r.is_active
+  ORDER  BY c.created_at DESC, c.concern_id DESC
+  LIMIT  50
+$$;
+
+-- Concerns sent before this change
+UPDATE concern_reports
+SET    resident_id = fn_resolve_resident(reporter_last_name, reporter_first_name, reporter_middle_name,
+                                         reporter_birth_date, contact_no, purok_id, address_line)
+WHERE  resident_id IS NULL AND reporter_last_name IS NOT NULL AND reporter_first_name IS NOT NULL;
+SELECT fn_concern_to_report(concern_id) FROM concern_reports ORDER BY concern_id;
+
+RESET ROLE;
+
+
+-- #####################################################################
+-- RESIDENT EDITING: load one resident for the Edit form
+-- Run from this line to the end of the file (safe to run again).
+-- #####################################################################
+SET ROLE agap_owner;
+SET search_path = agapbayan, public;
+
+CREATE OR REPLACE FUNCTION fn_get_resident(p_resident_id bigint)
+RETURNS TABLE (resident_id bigint, purok_id integer, first_name text, middle_name text, last_name text,
+               sex text, birth_date date, civil_status text, contact_no text, address_line text, is_pwd boolean)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
+AS $$
+  SELECT r.resident_id, r.purok_id, r.first_name::text, r.middle_name::text, r.last_name::text,
+         r.sex::text, r.birth_date, r.civil_status::text, r.contact_no::text, r.address_line::text, r.is_pwd
+  FROM   residents r
+  WHERE  r.resident_id = p_resident_id AND r.is_active
+$$;
+
+REVOKE ALL ON FUNCTION fn_get_resident(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION fn_get_resident(bigint) TO agap_health_worker, agap_admin;
+
+RESET ROLE;

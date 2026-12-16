@@ -2569,53 +2569,17 @@ GROUP  BY event_object_table, trigger_name, action_timing
 ORDER  BY 1, 2;
 
 -- #####################################################################
--- ONLINE CONCERNS: save sex, and one number for the resident and the health report
+-- ONLINE CONCERNS: save sex for the resident.
+-- A concern lives ONLY in concern_reports (concerns.php).  It never creates a
+-- health report: health_reports (health-reports.php) holds visits recorded by staff.
 -- Run from this line to the end of the file (safe to run again).
 -- #####################################################################
 SET ROLE agap_owner;
 SET search_path = agapbayan, public;
 
-ALTER TABLE concern_reports ADD COLUMN IF NOT EXISTS report_id bigint
-  REFERENCES health_reports (report_id) ON UPDATE CASCADE ON DELETE SET NULL;
-CREATE INDEX IF NOT EXISTS idx_cr_report ON concern_reports (report_id);
-
--- Creates (or links) the health report of one concern
-CREATE OR REPLACE FUNCTION fn_concern_to_report(p_concern_id bigint) RETURNS void
-LANGUAGE plpgsql SET search_path = agapbayan, public, pg_temp
-AS $$
-DECLARE
-  c          concern_reports%ROWTYPE;
-  v_report   bigint;
-  v_service  integer;
-  v_user     integer;
-BEGIN
-  SELECT * INTO c FROM concern_reports WHERE concern_id = p_concern_id;
-  IF c.report_id IS NOT NULL OR c.resident_id IS NULL THEN RETURN; END IF;
-
-  -- a report made by the earlier version of this script: link it, do not duplicate
-  SELECT h.report_id INTO v_report FROM health_reports h
-  WHERE  h.resident_id = c.resident_id
-    AND  h.remarks = 'Submitted online (CR-' || lpad(c.concern_id::text, 6, '0') || ')'
-  LIMIT  1;
-
-  IF v_report IS NULL THEN
-    SELECT service_id INTO v_service FROM health_services WHERE is_active
-    ORDER BY (service_code = 'CONSULT') DESC, service_id LIMIT 1;
-    SELECT user_id INTO v_user FROM users WHERE is_active
-    ORDER BY (role = 'admin') DESC, user_id LIMIT 1;
-    IF v_service IS NULL OR v_user IS NULL THEN RETURN; END IF;
-
-    INSERT INTO health_reports (resident_id, purok_id, service_id, recorded_by, visit_date,
-                                chief_complaint, status, remarks)
-    SELECT r.resident_id, r.purok_id, v_service, v_user, LEAST(c.created_at::date, current_date),
-           left(c.category || ' - ' || c.description, 200), 'Pending',
-           concat_ws('. ', 'Submitted online', 'Contact: ' || c.contact_no, 'Address: ' || c.address_line)
-    FROM   residents r WHERE r.resident_id = c.resident_id
-    RETURNING report_id INTO v_report;
-  END IF;
-
-  UPDATE concern_reports SET report_id = v_report WHERE concern_id = p_concern_id;
-END $$;
+-- Earlier versions copied every concern into health_reports.  That link is gone.
+-- (If you already have such copies, see the optional clean-up at the bottom of this block.)
+DROP FUNCTION IF EXISTS fn_concern_to_report(bigint);
 
 CREATE OR REPLACE FUNCTION trg_concern_reports_ai() RETURNS trigger
 LANGUAGE plpgsql SET search_path = agapbayan, public, pg_temp
@@ -2631,7 +2595,6 @@ BEGIN
     UPDATE residents SET civil_status = current_setting('agapbayan.civil', true)
     WHERE  resident_id = NEW.resident_id AND registered_via = 'portal' AND created_at = now();
   END IF;
-  PERFORM fn_concern_to_report(NEW.concern_id);
   RETURN NULL;
 END $$;
 
@@ -2640,7 +2603,7 @@ CREATE TRIGGER trg_concern_reports_ai
   AFTER INSERT ON concern_reports
   FOR EACH ROW EXECUTE FUNCTION trg_concern_reports_ai();
 
-REVOKE ALL ON FUNCTION fn_concern_to_report(bigint), trg_concern_reports_ai() FROM PUBLIC;
+REVOKE ALL ON FUNCTION trg_concern_reports_ai() FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION fn_submit_concern(
   p_last_name text, p_first_name text, p_middle_initial text, p_birth_date date, p_contact_no text,
@@ -2656,7 +2619,6 @@ DECLARE
   v_contact text := btrim(coalesce(p_contact_no, ''));
   v_addr    text := nullif(btrim(coalesce(p_address_line, '')), '');
   v_name    text;
-  v_report  bigint;
 BEGIN
   IF v_last = '' OR v_first = '' THEN
     RAISE EXCEPTION 'First and last name are required' USING ERRCODE = '22023';
@@ -2683,71 +2645,55 @@ BEGIN
           p_birth_date, v_contact, p_category, p_purok_id, v_addr, p_resident_id, btrim(p_description))
   RETURNING concern_id INTO v_id;
 
-  -- the AFTER INSERT trigger has made the health report by now
-  SELECT c.report_id INTO v_report FROM concern_reports c WHERE c.concern_id = v_id;
-  RETURN QUERY SELECT v_id, COALESCE('#' || v_report, 'CR-' || lpad(v_id::text, 6, '0'));
+  -- a concern is tracked by its own CR- number (health reports use REP- numbers)
+  RETURN QUERY SELECT v_id, 'CR-' || lpad(v_id::text, 6, '0');
 END $$;
 
--- Guests identify a report by reference number + last and first name (no birthday).
--- Works for resident-submitted concerns AND for health reports entered by staff:
--- a staff report matches the resident's own name; a concern also matches the name typed in the form.
+-- Guests identify a record by reference number + last and first name (no birthday).
+--   CR-000123 : a CONCERN the guest sent (concern_reports only)
+--   #123/REP-123 : a HEALTH REPORT recorded by staff for that resident (health_reports only)
+-- The two are separate records; a concern never has a health report behind it.
 DROP FUNCTION IF EXISTS fn_track_concern(text, date);
 CREATE OR REPLACE FUNCTION fn_track_concern(p_reference_no text, p_last_name text, p_first_name text)
 RETURNS TABLE (reference_no text, category text, purok_name text, status text,
                public_note text, created_at timestamptz, updated_at timestamptz)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
 AS $$
-  WITH ref AS (
-    SELECT CASE
-             WHEN btrim(p_reference_no) ~ '^#?[0-9]{1,12}$'
-               THEN ltrim(btrim(p_reference_no), '#')::bigint
-             WHEN upper(btrim(p_reference_no)) ~ '^CR-[0-9]{1,12}$'     -- numbers given out earlier
-               THEN (SELECT c0.report_id FROM concern_reports c0
-                     WHERE c0.concern_id = substring(upper(btrim(p_reference_no)) from 4)::bigint)
-           END AS report_id,
-           CASE WHEN upper(btrim(p_reference_no)) ~ '^CR-[0-9]{1,12}$'
-                THEN substring(upper(btrim(p_reference_no)) from 4)::bigint END AS concern_id
-  )
-  -- 1) anything that has a health report (staff-entered or created from a concern)
-  SELECT ('#' || h.report_id)::text,
-         COALESCE(c.category, s.service_name)::text,
-         COALESCE(p.purok_name, hp.purok_name)::text,
+  -- 1) a concern (CR-)
+  SELECT ('CR-' || lpad(c.concern_id::text, 6, '0'))::text, c.category::text, p.purok_name::text,
+         c.status::text, c.public_note::text, c.created_at, c.updated_at
+  FROM   concern_reports c
+  LEFT   JOIN puroks p ON p.purok_id = c.purok_id
+  WHERE  c.concern_id = CASE WHEN upper(btrim(p_reference_no)) ~ '^CR-[0-9]{1,12}$'
+                             THEN substring(upper(btrim(p_reference_no)) from 4)::bigint END
+    AND  lower(btrim(c.reporter_last_name))  = lower(btrim(p_last_name))
+    AND  lower(btrim(c.reporter_first_name)) = lower(btrim(p_first_name))
+  UNION ALL
+  -- 2) a health report recorded by staff (# / REP-)
+  SELECT ('#' || h.report_id)::text, s.service_name::text, hp.purok_name::text,
          CASE h.status WHEN 'Pending' THEN 'Received' WHEN 'In Progress' THEN 'Under Review'
                        WHEN 'Completed' THEN 'Resolved' WHEN 'Referred' THEN 'Resolved'
                        WHEN 'Cancelled' THEN 'Closed' ELSE h.status::text END,
-         c.public_note::text,
-         COALESCE(c.created_at, h.created_at),
-         GREATEST(c.updated_at, h.updated_at)
-  FROM   ref
-  JOIN   health_reports h        ON h.report_id = ref.report_id
-  JOIN   residents r             ON r.resident_id = h.resident_id
-  JOIN   health_services s       ON s.service_id = h.service_id
-  LEFT   JOIN concern_reports c  ON c.report_id = h.report_id
-  LEFT   JOIN puroks p           ON p.purok_id = c.purok_id
-  LEFT   JOIN puroks hp          ON hp.purok_id = h.purok_id
-  WHERE  (lower(btrim(r.last_name)) = lower(btrim(p_last_name)) AND lower(btrim(r.first_name)) = lower(btrim(p_first_name)))
-     OR  (lower(btrim(c.reporter_last_name)) = lower(btrim(p_last_name)) AND lower(btrim(c.reporter_first_name)) = lower(btrim(p_first_name)))
-  UNION ALL
-  -- 2) concerns that have no health report (yet)
-  SELECT ('CR-' || lpad(c.concern_id::text, 6, '0'))::text, c.category::text, p.purok_name::text,
-         c.status::text, c.public_note::text, c.created_at, c.updated_at
-  FROM   ref
-  JOIN   concern_reports c ON c.concern_id = ref.concern_id AND c.report_id IS NULL
-  LEFT   JOIN puroks p ON p.purok_id = c.purok_id
-  WHERE  lower(btrim(c.reporter_last_name))  = lower(btrim(p_last_name))
-    AND  lower(btrim(c.reporter_first_name)) = lower(btrim(p_first_name))
+         NULL::text, h.created_at, h.updated_at
+  FROM   health_reports h
+  JOIN   residents r       ON r.resident_id = h.resident_id
+  JOIN   health_services s ON s.service_id = h.service_id
+  LEFT   JOIN puroks hp    ON hp.purok_id = h.purok_id
+  WHERE  h.report_id = CASE WHEN btrim(p_reference_no) ~ '^#?[0-9]{1,12}$'
+                            THEN ltrim(btrim(p_reference_no), '#')::bigint END
+    AND  lower(btrim(r.last_name))  = lower(btrim(p_last_name))
+    AND  lower(btrim(r.first_name)) = lower(btrim(p_first_name))
 $$;
 GRANT EXECUTE ON FUNCTION fn_track_concern(text, text, text) TO agap_guest;
 
+-- A verified resident's own CONCERNS (concern_reports only; never health_reports)
 CREATE OR REPLACE FUNCTION fn_my_concerns(p_resident_id bigint)
 RETURNS TABLE (reference_no text, category text, purok_name text, description text,
                status text, public_note text, created_at timestamptz, updated_at timestamptz)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
 AS $$
-  SELECT COALESCE('#' || c.report_id, 'CR-' || lpad(c.concern_id::text, 6, '0')), c.category::text, p.purok_name::text,
-         c.description, CASE h.status WHEN 'Pending' THEN 'Received' WHEN 'In Progress' THEN 'Under Review'
-                       WHEN 'Completed' THEN 'Resolved' WHEN 'Referred' THEN 'Resolved'
-                       WHEN 'Cancelled' THEN 'Closed' ELSE c.status::text END, c.public_note::text, c.created_at, GREATEST(c.updated_at, h.updated_at)
+  SELECT ('CR-' || lpad(c.concern_id::text, 6, '0'))::text, c.category::text, p.purok_name::text,
+         c.description, c.status::text, c.public_note::text, c.created_at, c.updated_at
   FROM   residents r
   JOIN   concern_reports c
          ON  c.resident_id = r.resident_id
@@ -2755,7 +2701,6 @@ AS $$
              AND lower(c.reporter_name) IN (
                    lower(r.first_name || ' ' || r.last_name),
                    lower(r.first_name || ' ' || COALESCE(r.middle_name || ' ', '') || r.last_name)))
-  LEFT JOIN health_reports h ON h.report_id = c.report_id
   LEFT   JOIN puroks p ON p.purok_id = c.purok_id
   WHERE  r.resident_id = p_resident_id AND r.is_active
   ORDER  BY c.created_at DESC, c.concern_id DESC
@@ -2767,7 +2712,6 @@ UPDATE concern_reports
 SET    resident_id = fn_resolve_resident(reporter_last_name, reporter_first_name, reporter_middle_name,
                                          reporter_birth_date, contact_no, purok_id, address_line)
 WHERE  resident_id IS NULL AND reporter_last_name IS NOT NULL AND reporter_first_name IS NOT NULL;
-SELECT fn_concern_to_report(concern_id) FROM concern_reports ORDER BY concern_id;
 
 RESET ROLE;
 
@@ -2824,17 +2768,15 @@ CREATE OR REPLACE FUNCTION fn_list_concerns(
   p_status text DEFAULT NULL, p_limit integer DEFAULT 50, p_offset integer DEFAULT 0)
 RETURNS TABLE (concern_id bigint, reference_no text, reporter_name text, reporter_birth_date date,
                contact_no text, category text, purok_id integer, purok_name text, description text, status text,
-               public_note text, created_at timestamptz, updated_at timestamptz, reporter_address text,
-               report_id bigint, report_status text)
+               public_note text, created_at timestamptz, updated_at timestamptz, reporter_address text)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = agapbayan, public, pg_temp
 AS $$
   SELECT c.concern_id, ('CR-' || lpad(c.concern_id::text, 6, '0'))::text, c.reporter_name::text,
          c.reporter_birth_date, c.contact_no::text, c.category::text, c.purok_id, p.purok_name::text,
          c.description, c.status::text, c.public_note::text, c.created_at, c.updated_at,
-         c.address_line::text, c.report_id, h.status::text
+         c.address_line::text
   FROM   concern_reports c
-  LEFT   JOIN puroks p         ON p.purok_id = c.purok_id
-  LEFT   JOIN health_reports h ON h.report_id = c.report_id
+  LEFT   JOIN puroks p ON p.purok_id = c.purok_id
   WHERE  p_status IS NULL OR c.status = p_status
   ORDER  BY c.created_at DESC, c.concern_id DESC
   LIMIT  LEAST(GREATEST(COALESCE(p_limit, 50), 1), 200)
@@ -2844,5 +2786,33 @@ REVOKE ALL ON FUNCTION fn_list_concerns(text, integer, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION fn_list_concerns(text, integer, integer) TO agap_health_worker, agap_admin;
 
 GRANT EXECUTE ON FUNCTION fn_list_puroks() TO agap_health_worker, agap_admin;
+
+RESET ROLE;
+
+
+-- #####################################################################
+-- CONCERNS vs HEALTH REPORTS: separate them for databases built earlier
+--   concern_reports  = what a resident SENDS (public "Report a Concern") -> concerns.php
+--   health_reports   = a visit/case RECORDED BY STAFF                    -> health-reports.php
+-- Run from this line to the end of the file (safe to run again).
+-- #####################################################################
+SET ROLE agap_owner;
+SET search_path = agapbayan, public;
+
+-- OPTIONAL clean-up (off by default): health reports that older versions copied from concerns.
+-- They are recognisable by remarks starting "Submitted online". Only ones nobody has started
+-- working on (status Pending) are removed; review the SELECT first, then remove the /* and */.
+--
+-- SELECT report_id, resident_id, chief_complaint, remarks, created_at
+--   FROM health_reports WHERE remarks LIKE 'Submitted online%' AND status = 'Pending' ORDER BY report_id;
+--
+-- /*
+-- DELETE FROM health_reports
+--  WHERE remarks LIKE 'Submitted online%' AND status = 'Pending';
+-- */
+
+-- The concern -> report link is no longer used.
+DROP INDEX IF EXISTS idx_cr_report;
+ALTER TABLE concern_reports DROP COLUMN IF EXISTS report_id;
 
 RESET ROLE;

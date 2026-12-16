@@ -178,6 +178,8 @@ function agap_login_authenticate(string $email, string $password, ?string $ip): 
 
 // Handle Logout (login.php?logout=1)
 if (isset($_GET['logout'])) {
+    // Audit the sign-out first (needs the session). reason=idle comes from the inactivity timeout.
+    agap_record_logout(($_GET['reason'] ?? '') === 'idle' ? 'idle' : 'manual');
     $_SESSION = [];
     if (ini_get('session.use_cookies')) {
         $params = session_get_cookie_params();

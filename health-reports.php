@@ -965,7 +965,7 @@ render_header('Health Reports');
     <div>
         <div class="eyebrow">HEALTH MONITORING</div>
         <h1>Health reports</h1>
-        <p>Search, record, and update resident health reports.</p>
+        <p>Search, record, and update resident health reports. These are visits and cases recorded by staff. Concerns sent by residents from the public page are not listed here; review them on the <a href="concerns.php">Concerns</a> page.</p>
     </div>
     <?php if ($canUpdate): ?>
         <button class="btn btn-primary" type="button" id="reportAdd">
@@ -1077,8 +1077,8 @@ render_header('Health Reports');
 <section class="panel card recent-reports-panel" id="recentSubmissions">
     <div class="panel-heading">
         <div>
-            <h3>Recent community reports</h3>
-            <p>Latest submissions for review</p>
+            <h3>Recently recorded reports</h3>
+            <p>Latest health reports recorded by staff</p>
         </div>
         <a class="recent-see-all" href="#recordedReports">See all <i class="fa-solid fa-arrow-down"></i></a>
     </div>

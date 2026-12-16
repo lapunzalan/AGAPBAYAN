@@ -11,7 +11,14 @@ require_once __DIR__ . '/includes/reports_summary.php';   // shared tables + sum
    announcements are managed in community.php, health-reports.php and inventory.php. */
 require_admin();
 
-const ADM_AUDIT_TABLES = ['users', 'residents', 'puroks', 'health_services', 'health_reports', 'inventory_items', 'inventory_transactions', 'announcements'];
+/* Audit Log filters (values match fn_audit_category() / audit_log.action in audit_upgrade.sql). */
+const ADM_AUDIT_CATEGORIES = ['Health Reports', 'Residents', 'Medicine & Supplies', 'Health Services', 'Announcements', 'Concerns', 'Staff Accounts', 'Puroks', 'Sign-ins'];
+const ADM_AUDIT_ACTIONS    = ['INSERT' => 'Added', 'UPDATE' => 'Changed', 'DELETE' => 'Deleted', 'LOGIN' => 'Signed in', 'LOGOUT' => 'Signed out', 'FAILED' => 'Failed sign-in'];
+const ADM_AUDIT_PAGE_SIZES = [25, 50, 100, 200];   // fn_audit_log() caps a page at 200
+/* Who did it. Staff come from users.role; the rest have no users row and are recognised by the database. */
+const ADM_AUDIT_ROLES = ['admin' => 'Admin', 'health_worker' => 'Health Worker', 'resident' => 'Resident (signed in to the portal)',
+                         'public' => 'Public visitor (no account)', 'system' => 'System (automatic)'];
+const ADM_AUDIT_ICONS = ['INSERT' => 'fa-plus', 'UPDATE' => 'fa-pen', 'DELETE' => 'fa-trash', 'LOGIN' => 'fa-right-to-bracket', 'LOGOUT' => 'fa-right-from-bracket', 'FAILED' => 'fa-triangle-exclamation'];
 const ADM_TABS = [
     'overview' => ['Overview', 'fa-gauge'],
     'staff'    => ['User Management', 'fa-users-gear'],
@@ -68,7 +75,7 @@ function adm_write_error(PDOException $e, string $what): string
              . 'Your change could not be confirmed. Check the current state before repeating it.';
     }
     return match ($state) {
-        '42501' => 'The database refused this action for your account.',
+        '42501' => str_contains(adm_server_message($e), 'deactivate') ? adm_server_message($e) : 'The database refused this action for your account.',
         '23505' => 'That value already exists.',
         '23514' => 'The database rejected this change because it breaks a rule (for example it would make stock negative, or the data is invalid).',
         '23503', 'P0001', 'P0002' => adm_server_message($e),
@@ -141,44 +148,165 @@ function adm_load(callable $fn, bool &$dbDown, string &$error): bool
     return false;
 }
 
-function adm_audit(?string $table, ?string $record = null, int $limit = 10): array
+/**
+ * Audit entries through fn_audit_log() (admin only).
+ * Filters: category, action, actor, role, from, to (Y-m-d), search, record, table, limit, offset.
+ * Every row carries total_count (all matches, ignoring paging).
+ */
+function adm_audit_query(array $f = []): array
 {
-    return adm_fetch('SELECT * FROM fn_audit_trail(?::text, ?::text, ?::integer)', [$table, $record, (string) $limit]);
+    $g = static fn (string $k): ?string => isset($f[$k]) && $f[$k] !== '' ? (string) $f[$k] : null;
+    $args = [$g('category'), $g('action'), $g('actor'), $g('from'), $g('to'), $g('search'), $g('record'), $g('table'),
+             (string) ($f['limit'] ?? 50), (string) ($f['offset'] ?? 0)];
+    try {
+        return adm_fetch(
+            'SELECT * FROM fn_audit_log(?::text, ?::text, ?::integer, ?::date, ?::date, ?::text, ?::text, ?::text, ?::integer, ?::integer, ?::text)',
+            [...$args, $g('role')]);
+    } catch (PDOException $e) {
+        // audit_roles_upgrade.sql not applied yet: fall back to the previous signature (no Role filter).
+        if (adm_state($e) === '42883' && $g('role') === null) {
+            return adm_fetch(
+                'SELECT * FROM fn_audit_log(?::text, ?::text, ?::integer, ?::date, ?::date, ?::text, ?::text, ?::text, ?::integer, ?::integer)',
+                $args);
+        }
+        throw $e;
+    }
 }
 
-function adm_audit_summary(array $a): string
+/** The latest entries for one table/record (used by the "audit entries written for this change" box). */
+function adm_audit(?string $table, ?string $record = null, int $limit = 10): array
 {
-    $old = json_decode((string) ($a['old_data'] ?? ''), true) ?: [];
-    $new = json_decode((string) ($a['new_data'] ?? ''), true) ?: [];
-    $fmt = static function (string $k, $v): string {
-        if ($v === null) return '—';
-        if (is_bool($v)) return $v ? 'yes' : 'no';
-        return str_ends_with($k, '_at') ? ui_ts($v) : mb_strimwidth((string) $v, 0, 40, '…');
-    };
-    if ($a['action'] === 'DELETE') return 'Record deleted (old values preserved in the log)';
-    if ($a['action'] === 'INSERT') return 'Created';
-    $parts = [];
-    foreach ($new as $k => $v) {
-        if ($k === 'updated_at' || ($old[$k] ?? null) === $v) continue;
-        if ($k === 'password_changed') { $parts[] = 'password changed'; continue; }
-        if (in_array($k, ['body', 'description', 'remarks', 'address_line', 'contact_no', 'birth_date'], true)) { $parts[] = "$k changed"; continue; }
-        $parts[] = "$k: " . $fmt($k, $old[$k] ?? null) . ' → ' . $fmt($k, $v);
+    return adm_audit_query(['table' => $table, 'record' => $record, 'limit' => $limit]);
+}
+
+/** A validated Y-m-d date from the query string, or ''. */
+function adm_date_param(string $key): string
+{
+    $v = (string) ($_GET[$key] ?? '');
+    return (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v, $m) && checkdate((int) $m[2], (int) $m[3], (int) $m[1])) ? $v : '';
+}
+
+function adm_tz(): DateTimeZone
+{
+    static $z = null;
+    return $z ??= new DateTimeZone('Asia/Manila');
+}
+
+/** A database timestamp as a Manila-time DateTimeImmutable (null if it cannot be parsed). */
+function adm_audit_dt($v): ?DateTimeImmutable
+{
+    try {
+        return (new DateTimeImmutable((string) $v))->setTimezone(adm_tz());
+    } catch (Throwable) {
+        return null;
     }
-    return $parts ? implode('; ', array_slice($parts, 0, 5)) : 'No visible change';
+}
+
+/** "Today · Dec 16, 2026", "Yesterday · Dec 15, 2026", "Sunday · Dec 13, 2026". */
+function adm_audit_day_label(DateTimeImmutable $d): string
+{
+    $today = new DateTimeImmutable('today', adm_tz());
+    $diff  = (int) $today->diff($d->setTime(0, 0))->format('%r%a');
+    $name  = $diff === 0 ? 'Today' : ($diff === -1 ? 'Yesterday' : $d->format('l'));
+    return $name . ' · ' . $d->format('M j, Y');
+}
+
+function adm_audit_badge(string $action): string
+{
+    return '<span class="adm-badge adm-badge-' . e(strtolower($action)) . '">' . e(ADM_AUDIT_ACTIONS[$action] ?? $action) . '</span>';
+}
+
+/** Expandable field-by-field detail: label, old value struck through, new value highlighted. */
+function adm_audit_details(array $a): string
+{
+    $changes = json_decode((string) ($a['changes'] ?? '[]'), true);
+    if (!is_array($changes) || !$changes) {
+        return '';
+    }
+    $html = '';
+    foreach ($changes as $c) {
+        $hasOld = is_array($c) && array_key_exists('old', $c);
+        $hasNew = is_array($c) && array_key_exists('new', $c);
+        if ($hasOld && $hasNew) {
+            $val = '<span class="aud-old">' . e((string) $c['old']) . '</span><span class="aud-arrow">&rarr;</span><span class="aud-new">' . e((string) $c['new']) . '</span>';
+        } else {
+            $val = '<span class="aud-val">' . e((string) ($hasNew ? $c['new'] : ($hasOld ? $c['old'] : ''))) . '</span>';
+        }
+        $html .= '<div><dt>' . e((string) ($c['label'] ?? $c['field'] ?? '')) . '</dt><dd>' . $val . '</dd></div>';
+    }
+    $word = ($a['action'] ?? '') === 'UPDATE' ? 'See what changed' : 'See details';
+    return '<details class="aud-more"><summary>' . $word . ' (' . count($changes) . ')</summary><dl class="aud-dl">' . $html . '</dl></details>';
+}
+
+function adm_audit_role_label(?string $role): string
+{
+    // 'public' and 'system' rows already say so in the name ("Resident (public portal)", "System").
+    return match ($role) { 'admin' => 'Admin', 'health_worker' => 'Health Worker', 'resident' => 'Resident', default => '' };
+}
+
+/** The entries as a timeline, grouped by day (Manila time). */
+function adm_audit_list(array $rows): void
+{
+    if (!$rows) {
+        echo '<div class="aud-empty"><i class="fa-regular fa-folder-open"></i><p>No audit entries.</p></div>';
+        return;
+    }
+    echo '<ul class="aud-list">';
+    $day = null;
+    foreach ($rows as $a) {
+        $dt     = adm_audit_dt($a['changed_at'] ?? '');
+        $label  = $dt ? adm_audit_day_label($dt) : 'Unknown date';
+        if ($label !== $day) {
+            $day = $label;
+            echo '<li class="aud-day">' . e($label) . '</li>';
+        }
+        $time   = $dt ? $dt->format('g:i A') : e(ui_ts($a['changed_at'] ?? ''));
+        $action = (string) $a['action'];
+        $role   = adm_audit_role_label($a['actor_role'] ?? null);
+        $meta   = [e((string) ($a['actor_name'] ?? 'System'))];
+        if ($role !== '') $meta[] = e($role);
+        if (!empty($a['category'])) $meta[] = '<span class="aud-area">' . e((string) $a['category']) . '</span>';
+
+        echo '<li class="aud-row aud-' . e(strtolower($action)) . '">'
+           . '<div class="aud-time">' . $time . '</div>'
+           . '<div class="aud-ico"><i class="fa-solid ' . e(ADM_AUDIT_ICONS[$action] ?? 'fa-circle') . '"></i></div>'
+           . '<div class="aud-main"><div class="aud-sum">' . e((string) ($a['summary'] ?? '')) . '</div>'
+           . '<div class="aud-meta"><span class="aud-time-m">' . $time . ' &middot;</span> ' . implode(' &middot; ', $meta) . '</div>'
+           . adm_audit_details($a) . '</div>'
+           . '<div class="aud-tag">' . adm_audit_badge($action) . '</div>'
+           . '</li>';
+    }
+    echo '</ul>';
 }
 
 function adm_render_audit(array $rows, string $title, string $note = ''): void
 {
-    echo '<section class="panel adm-audit"><h3><i class="fa-solid fa-clipboard-list"></i> ' . e($title) . '</h3>';
+    echo '<section class="panel adm-audit aud"><h3><i class="fa-solid fa-clipboard-list"></i> ' . e($title) . '</h3>';
     if ($note !== '') echo '<p class="adm-muted">' . e($note) . '</p>';
-    ui_table(
-        ['changed_at' => 'When', 'table_name' => 'Table', 'record_id' => 'Record', 'action' => 'Action', 'by' => 'By', 'detail' => 'Details'],
-        array_map(static fn (array $a) => $a + [
-            'by' => $a['changed_by'] !== null ? 'User #' . (int) $a['changed_by'] : 'System',
-            'detail' => adm_audit_summary($a),
-        ], $rows),
-        'No audit entries.');
+    adm_audit_list($rows);
     echo '</section>';
+}
+
+/** Audit tab URL that keeps the current filters; $over changes/removes some (null removes). */
+function adm_audit_link(array $f, array $over = []): string
+{
+    return adm_url(array_merge([
+        'tab' => 'audit', 'category' => $f['category'], 'action' => $f['action'], 'actor' => $f['actor'], 'role' => $f['role'],
+        'from' => $f['from'], 'to' => $f['to'], 'q' => $f['search'],
+        'limit' => $f['limit'] === 50 ? null : $f['limit'],
+    ], $over));
+}
+
+function adm_audit_pager(array $f, int $page, int $pages, int $total): void
+{
+    $first = ($page - 1) * $f['limit'] + 1;
+    $last  = min($total, $page * $f['limit']);
+    echo '<div class="aud-pager"><span class="aud-count">Showing <b>' . number_format($first) . '&ndash;' . number_format($last)
+       . '</b> of <b>' . number_format($total) . '</b> entries</span><span class="aud-pages">';
+    if ($page > 1) echo '<a class="adm-btn" href="' . e(adm_audit_link($f, ['page' => $page - 1])) . '"><i class="fa-solid fa-chevron-left"></i> Newer</a>';
+    echo '<span class="adm-muted">Page ' . number_format($page) . ' of ' . number_format($pages) . '</span>';
+    if ($page < $pages) echo '<a class="adm-btn" href="' . e(adm_audit_link($f, ['page' => $page + 1])) . '">Older <i class="fa-solid fa-chevron-right"></i></a>';
+    echo '</span></div>';
 }
 
 function adm_url(array $p): string
@@ -201,8 +329,33 @@ function adm_make_username(string $fullName, string $email): string
     return substr($clean, 0, 50);
 }
 
+/** Deactivate / reactivate a staff account (sp_set_user_active: admin only, no self-lockout, keeps one active admin). */
+function adm_set_user_active(): array
+{
+    $actor  = adm_actor();
+    $userId = filter_var($_POST['user_id'] ?? '', FILTER_VALIDATE_INT);
+    $active = (string) ($_POST['active'] ?? '');
+    if ($userId === false || $userId < 1 || !in_array($active, ['0', '1'], true)) {
+        throw new InvalidArgumentException('Invalid request.');
+    }
+    if ($active === '0' && $userId === $actor) {
+        throw new InvalidArgumentException('You cannot deactivate your own account.');
+    }
+
+    adm_write(fn (PDO $pdo) => adm_exec($pdo,
+        'CALL sp_set_user_active(?::integer, ?::integer, ?::boolean)',
+        [(string) $actor, (string) $userId, $active === '1' ? 'true' : 'false']));
+
+    return $active === '1'
+        ? ['msg' => "User #$userId reactivated.", 'effect' => 'They can sign in again. Failed-attempt counters and any lockout were cleared.', 'audit' => ['users', (string) $userId]]
+        : ['msg' => "User #$userId deactivated.", 'effect' => 'They can no longer sign in, and any changes they try to make are refused. The account is kept and can be reactivated.', 'audit' => ['users', (string) $userId]];
+}
+
 function adm_post(string $action): array
 {
+    if ($action === 'set_user_active') {
+        return adm_set_user_active();
+    }
     if ($action !== 'create_user') {
         throw new InvalidArgumentException('Invalid action.');
     }
@@ -284,16 +437,44 @@ $loaded = adm_load(function () use ($tab, &$d, $flash, &$flashAudit): void {
             break;
 
         case 'staff':
-            $d['audit'] = adm_audit('users', null, 25);   // there is no list-users function; account activity comes from the audit log
+            $d['audit'] = adm_audit('users', null, 25);   // account activity comes from the audit log
+            try {
+                $d['users'] = adm_fetch('SELECT * FROM fn_list_users()');
+            } catch (Throwable $e) {                       // function missing until the latest database.sql is applied
+                error_log('admin.php fn_list_users failed: ' . $e->getMessage());
+                $d['users'] = null;
+            }
             break;
 
         case 'audit':
-            $t = (string) ($_GET['table'] ?? '');
-            $t = in_array($t, ADM_AUDIT_TABLES, true) ? $t : '';
-            $rec = mb_substr(trim((string) ($_GET['record'] ?? '')), 0, 30);
-            $lim = in_array((int) ($_GET['limit'] ?? 50), [25, 50, 100, 250], true) ? (int) $_GET['limit'] : 50;
-            $d += ['table' => $t, 'record' => $rec, 'limit' => $lim];
-            $d['audit'] = adm_audit($t === '' ? null : $t, $rec === '' ? null : $rec, $lim);
+            $cat = (string) ($_GET['category'] ?? '');
+            $act = (string) ($_GET['action'] ?? '');
+            $who = filter_var($_GET['actor'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            $rol = (string) ($_GET['role'] ?? '');
+            $from = adm_date_param('from');
+            $to   = adm_date_param('to');
+            if ($from !== '' && $to !== '' && $from > $to) { [$from, $to] = [$to, $from]; }
+            $limReq = (int) ($_GET['limit'] ?? 50);
+            $lim = in_array($limReq, ADM_AUDIT_PAGE_SIZES, true) ? $limReq : 50;   // never 0 (an unset ?limit used to become 0)
+            $f = [
+                'category' => in_array($cat, ADM_AUDIT_CATEGORIES, true) ? $cat : '',
+                'action'   => isset(ADM_AUDIT_ACTIONS[$act]) ? $act : '',
+                'actor'    => $who === false ? '' : (string) $who,
+                'role'     => isset(ADM_AUDIT_ROLES[$rol]) ? $rol : '',
+                'from'     => $from,
+                'to'       => $to,
+                'search'   => mb_substr(trim((string) ($_GET['q'] ?? '')), 0, 60),
+                'limit'    => $lim,
+            ];
+            $page = max(1, min(100000, (int) ($_GET['page'] ?? 1)));
+            $d['f'] = $f;
+            $d['page'] = $page;
+            $d['audit'] = adm_audit_query($f + ['offset' => ($page - 1) * $lim]);
+            $d['total'] = $d['audit'] ? (int) $d['audit'][0]['total_count'] : 0;
+            try { $d['stats'] = adm_fetch('SELECT * FROM fn_audit_stats()')[0] ?? null; }
+            catch (Throwable $e) { error_log('admin.php fn_audit_stats failed: ' . $e->getMessage()); $d['stats'] = null; }
+            try { $d['people'] = adm_fetch('SELECT user_id, full_name FROM fn_list_users()'); }
+            catch (Throwable $e) { $d['people'] = []; }
             break;
     }
 }, $dbDown, $error);
@@ -303,6 +484,83 @@ $loaded = adm_load(function () use ($tab, &$d, $flash, &$flashAudit): void {
 ========================================================= */
 render_header('Admin Console');
 ?>
+<style>
+    .adm-badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;background:#e8eeea;color:#33433b}
+    .adm-badge-insert{background:#dff3e5;color:#1b6b3a}
+    .adm-badge-update{background:#e0ecfb;color:#1e4f8f}
+    .adm-badge-delete{background:#fde3e0;color:#9b2c1f}
+    .adm-badge-login{background:#d9f0ee;color:#126a62}
+    .adm-badge-logout{background:#ececec;color:#555}
+    .adm-badge-failed{background:#fdeccb;color:#8a5a00}
+
+    /* summary cards */
+    .aud-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:16px}
+    .aud-stat{display:flex;align-items:center;gap:14px;background:#fff;border:1px solid #e3e8e5;border-radius:14px;padding:14px 16px;text-decoration:none;color:inherit;transition:border-color .15s,box-shadow .15s}
+    a.aud-stat:hover{border-color:#286548;box-shadow:0 2px 10px rgba(24,60,48,.08)}
+    .aud-stat .ico{flex:none;width:42px;height:42px;border-radius:12px;display:grid;place-items:center;font-size:17px;background:#e8f1ec;color:#286548}
+    .aud-stat.warn .ico{background:#fdeccb;color:#8a5a00}
+    .aud-stat b{display:block;font-size:24px;line-height:1.1;color:#183c30}
+    .aud-stat span{font-size:13px;color:#66756e}
+
+    /* filters */
+    .aud-filter{display:grid;gap:12px;margin-bottom:10px}
+    .aud-search{display:flex;gap:8px;align-items:center;position:relative}
+    .aud-search i{position:absolute;left:14px;color:#8a978f;pointer-events:none}
+    .aud-search input{flex:1;padding-left:38px;min-width:0}
+    .aud-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+    .aud-grid label{display:grid;gap:4px;font-size:12px;font-weight:600;color:#66756e;text-transform:uppercase;letter-spacing:.03em}
+    .aud-grid select,.aud-grid input{width:100%;font-weight:400;text-transform:none;letter-spacing:0}
+    .aud-quick{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;font-size:13px;color:#66756e}
+    .aud-pill{padding:5px 12px;border-radius:999px;border:1px solid #d5ddd8;background:#fff;color:#33433b;text-decoration:none;font-size:13px}
+    .aud-pill:hover{border-color:#286548}
+    .aud-pill.on{background:#183c30;border-color:#183c30;color:#fff}
+    .aud-chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px}
+    .aud-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:#e8f1ec;color:#183c30;font-size:13px;text-decoration:none}
+    .aud-chip:hover{background:#d6e8dd}
+    .aud-chip i{font-size:11px;opacity:.7}
+    .aud-clear{font-size:13px;color:#9b2c1f}
+
+    /* timeline */
+    .aud-list{list-style:none;margin:0;padding:0}
+    .aud-day{position:sticky;top:0;z-index:1;margin:18px 0 4px;padding:6px 2px;font-size:12px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#66756e;background:#fffffc;border-bottom:1px solid #e3e8e5}
+    .aud-day:first-child{margin-top:4px}
+    .aud-row{display:grid;grid-template-columns:76px 36px 1fr auto;gap:12px;align-items:start;padding:12px 4px;border-bottom:1px solid #eef1ef}
+    .aud-row:last-child{border-bottom:0}
+    .aud-time{font-size:13px;color:#66756e;padding-top:7px;white-space:nowrap}
+    .aud-time-m{display:none}
+    .aud-ico{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font-size:14px;background:#e8eeea;color:#33433b}
+    .aud-insert .aud-ico{background:#dff3e5;color:#1b6b3a}
+    .aud-update .aud-ico{background:#e0ecfb;color:#1e4f8f}
+    .aud-delete .aud-ico{background:#fde3e0;color:#9b2c1f}
+    .aud-login .aud-ico{background:#d9f0ee;color:#126a62}
+    .aud-logout .aud-ico{background:#ececec;color:#555}
+    .aud-failed .aud-ico{background:#fdeccb;color:#8a5a00}
+    .aud-failed{background:#fffaf0}
+    .aud-sum{font-size:15px;color:#1c2b25;line-height:1.4;word-break:break-word}
+    .aud-meta{margin-top:2px;font-size:13px;color:#66756e}
+    .aud-area{padding:1px 8px;border-radius:6px;background:#f0f3f1;color:#4a5a52;font-size:12px}
+    .aud-tag{padding-top:6px}
+    .aud-more{margin-top:6px;font-size:13px}
+    .aud-more summary{cursor:pointer;color:#286548;font-weight:600}
+    .aud-dl{margin:8px 0 2px;padding:10px 12px;border-radius:10px;background:#f6f8f6;display:grid;gap:6px}
+    .aud-dl>div{display:grid;grid-template-columns:minmax(110px,170px) 1fr;gap:10px}
+    .aud-dl dt{font-weight:600;color:#66756e;margin:0}
+    .aud-dl dd{margin:0;word-break:break-word}
+    .aud-old{color:#9b2c1f;text-decoration:line-through;opacity:.85}
+    .aud-arrow{margin:0 8px;color:#8a978f}
+    .aud-new{color:#1b6b3a;font-weight:600}
+    .aud-empty{text-align:center;padding:36px 12px;color:#66756e}
+    .aud-empty i{font-size:34px;opacity:.5}
+    .aud-pager{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:6px 0 4px;font-size:14px}
+    .aud-pages{display:flex;align-items:center;gap:10px}
+    @media (max-width:700px){
+        .aud-row{grid-template-columns:36px 1fr;gap:10px}
+        .aud-time{display:none}
+        .aud-time-m{display:inline}
+        .aud-tag{grid-column:2;padding-top:0}
+        .aud-dl>div{grid-template-columns:1fr;gap:0}
+    }
+</style>
 <div class="page-head" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;flex-wrap:wrap;gap:12px;">
     <div>
         <h1 style="margin:0;font-size:24px;">Admin Console</h1>
@@ -363,15 +621,150 @@ render_header('Admin Console');
         <?php if (isset($d['audit'])) adm_render_audit($d['audit'], 'Recent account activity', 'Staff changes recorded by the audit trigger (password hashes are never logged). Accounts cannot be deleted from here: the database exposes no procedure for it.'); ?>
     </div>
 
-<?php elseif ($tab === 'audit'): ?>
-    <section class="panel card">
-        <form method="get" class="adm-filter"><input type="hidden" name="tab" value="audit">
-            <select class="form-select" name="table"><option value="">All tables</option><?php foreach (ADM_AUDIT_TABLES as $t): ?><option <?= $d['table'] === $t ? 'selected' : '' ?>><?= e($t) ?></option><?php endforeach; ?></select>
-            <input name="record" value="<?= e($d['record']) ?>" placeholder="Record ID" maxlength="30" style="width:130px">
-            <select class="form-select" name="limit"><?php foreach ([25, 50, 100, 250] as $n): ?><option <?= $d['limit'] === $n ? 'selected' : '' ?>><?= $n ?></option><?php endforeach; ?></select>
-            <button class="adm-btn" type="submit">Filter</button></form>
-        <?php adm_render_audit($d['audit'] ?? [], 'Audit trail', 'Append-only: the database blocks any UPDATE or DELETE on the audit log, and this page offers no way to change it. Password hashes are never recorded.'); ?>
+    <section class="panel card" style="margin-top:18px;">
+        <h3>Staff accounts</h3>
+        <p class="adm-muted">Deactivated staff cannot sign in. Nothing is deleted and the account can be reactivated at any time. You cannot deactivate your own account or the last active admin.</p>
+        <?php if (($d['users'] ?? null) === null): ?>
+            <div class="adm-alert warn">The staff list is not available yet. Run the latest <code>database.sql</code> (it adds <code>fn_list_users</code>) and reload this page.</div>
+        <?php else: $meId = (int) ($_SESSION['user_id'] ?? ($_SESSION['user']['user_id'] ?? 0)); ?>
+        <div class="adm-scroll"><table class="adm-table">
+            <thead><tr><th>Name</th><th>Email / username</th><th>Role</th><th>Status</th><th>Last sign-in</th><th>Action</th></tr></thead>
+            <tbody>
+            <?php foreach ($d['users'] as $u):
+                $uid = (int) $u['user_id'];
+                $on = adm_bool($u['is_active']);
+                $locked = !empty($u['locked_until']) && strtotime((string) $u['locked_until']) > time();
+            ?>
+                <tr>
+                    <td><?= e($u['full_name']) ?><?= $uid === $meId ? ' <small class="adm-muted">(you)</small>' : '' ?></td>
+                    <td><?= e($u['email'] ?: '—') ?><br><small class="adm-muted"><?= e($u['username']) ?></small></td>
+                    <td><?= $u['role'] === 'admin' ? 'Admin' : 'Health Worker' ?></td>
+                    <td><?php if (!$on): ?><strong style="color:#9a3412;">Inactive</strong><?php elseif ($locked): ?><strong style="color:#8a5a00;">Locked</strong><?php else: ?><span style="color:#1b6b3a;">Active</span><?php endif; ?></td>
+                    <td><?= e(ui_ts($u['last_login_at'])) ?></td>
+                    <td>
+                        <?php if ($uid === $meId): ?>
+                            <span class="adm-muted">—</span>
+                        <?php else: ?>
+                            <form method="post" action="admin.php?tab=staff" style="display:inline;"<?= $on ? ' onsubmit="return confirm(\'Deactivate ' . e(addslashes((string) $u['full_name'])) . '? They will no longer be able to sign in.\');"' : '' ?>>
+                                <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
+                                <input type="hidden" name="action" value="set_user_active">
+                                <input type="hidden" name="user_id" value="<?= $uid ?>">
+                                <input type="hidden" name="active" value="<?= $on ? '0' : '1' ?>">
+                                <button class="adm-btn<?= $on ? '' : ' primary' ?>" type="submit"><?= $on ? 'Deactivate' : 'Reactivate' ?></button>
+                            </form>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+            <?php endforeach; ?>
+            <?php if (!$d['users']): ?><tr><td colspan="6">No staff accounts.</td></tr><?php endif; ?>
+            </tbody>
+        </table></div>
+        <?php endif; ?>
     </section>
+
+<?php elseif ($tab === 'audit'): ?>
+    <?php
+    $f = $d['f']; $total = $d['total']; $page = $d['page'];
+    $pages = max(1, (int) ceil($total / max(1, (int) $f['limit'])));
+    $today = new DateTimeImmutable('today', adm_tz());
+    $tStr  = $today->format('Y-m-d');
+    $d7    = $today->modify('-6 days')->format('Y-m-d');
+    $d30   = $today->modify('-29 days')->format('Y-m-d');
+    $names = [];
+    foreach ($d['people'] as $p) { $names[(string) $p['user_id']] = (string) $p['full_name']; }
+    $dateLabel = static fn (string $v): string => (new DateTimeImmutable($v))->format('M j, Y');
+
+    $chips = [];
+    if ($f['category'] !== '') $chips[] = ['Area: ' . $f['category'], ['category' => null]];
+    if ($f['action'] !== '')   $chips[] = ['Action: ' . (ADM_AUDIT_ACTIONS[$f['action']] ?? $f['action']), ['action' => null]];
+    if ($f['role'] !== '')     $chips[] = ['Role: ' . (ADM_AUDIT_ROLES[$f['role']] ?? $f['role']), ['role' => null]];
+    if ($f['actor'] !== '')    $chips[] = ['Person: ' . ($names[$f['actor']] ?? ('User #' . $f['actor'])), ['actor' => null]];
+    if ($f['from'] !== '')     $chips[] = ['From ' . $dateLabel($f['from']), ['from' => null]];
+    if ($f['to'] !== '')       $chips[] = ['To ' . $dateLabel($f['to']), ['to' => null]];
+    if ($f['search'] !== '')   $chips[] = ['Search: “' . $f['search'] . '”', ['q' => null]];
+
+    $range = ($f['from'] === $tStr && $f['to'] === $tStr) ? 'today'
+           : ($f['from'] === $d7 && $f['to'] === '' ? '7d'
+           : ($f['from'] === $d30 && $f['to'] === '' ? '30d'
+           : ($f['from'] === '' && $f['to'] === '' ? 'all' : '')));
+    ?>
+
+    <?php if (!empty($d['stats'])): $st = $d['stats']; ?>
+        <div class="aud-stats">
+            <a class="aud-stat" href="<?= e(adm_audit_link($f, ['from' => $tStr, 'to' => $tStr, 'page' => null])) ?>">
+                <span class="ico"><i class="fa-solid fa-bolt"></i></span><div><b><?= number_format((int) $st['events_today']) ?></b><span>Events today</span></div></a>
+            <a class="aud-stat" href="<?= e(adm_audit_link($f, ['from' => $d7, 'to' => null, 'page' => null])) ?>">
+                <span class="ico"><i class="fa-solid fa-pen-to-square"></i></span><div><b><?= number_format((int) $st['changes_7d']) ?></b><span>Changes in the last 7 days</span></div></a>
+            <div class="aud-stat">
+                <span class="ico"><i class="fa-solid fa-user-check"></i></span><div><b><?= number_format((int) $st['active_staff_7d']) ?></b><span>Active staff (7 days)</span></div></div>
+            <a class="aud-stat<?= (int) $st['failed_signins_7d'] > 0 ? ' warn' : '' ?>" href="<?= e(adm_audit_link($f, ['action' => 'FAILED', 'from' => $d7, 'to' => null, 'page' => null])) ?>">
+                <span class="ico"><i class="fa-solid fa-triangle-exclamation"></i></span><div><b><?= number_format((int) $st['failed_signins_7d']) ?></b><span>Failed sign-ins (7 days)</span></div></a>
+        </div>
+    <?php endif; ?>
+
+    <section class="panel card aud">
+        <form method="get" class="aud-filter" id="audFilter"><input type="hidden" name="tab" value="audit">
+            <div class="aud-search">
+                <i class="fa-solid fa-magnifying-glass"></i>
+                <input type="search" name="q" value="<?= e($f['search']) ?>" placeholder="Search by name, keyword or record ID" maxlength="60" aria-label="Search the audit log">
+                <button class="adm-btn primary" type="submit">Search</button>
+            </div>
+            <div class="aud-grid">
+                <label>Area
+                    <select class="form-select" name="category"><option value="">All areas</option>
+                        <?php foreach (ADM_AUDIT_CATEGORIES as $c): ?><option <?= $f['category'] === $c ? 'selected' : '' ?>><?= e($c) ?></option><?php endforeach; ?></select></label>
+                <label>Action
+                    <select class="form-select" name="action"><option value="">All actions</option>
+                        <?php foreach (ADM_AUDIT_ACTIONS as $k => $label): ?><option value="<?= e($k) ?>" <?= $f['action'] === $k ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select></label>
+                <label>Person
+                    <select class="form-select" name="actor"><option value="">Everyone</option>
+                        <?php foreach ($names as $id => $nm): ?><option value="<?= e((string) $id) ?>" <?= $f['actor'] === (string) $id ? 'selected' : '' ?>><?= e($nm) ?></option><?php endforeach; ?></select></label>
+                <label>Role
+                    <select class="form-select" name="role"><option value="">All roles</option>
+                        <?php foreach (ADM_AUDIT_ROLES as $k => $label): ?><option value="<?= e($k) ?>" <?= $f['role'] === $k ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?></select></label>
+                <label>From <input type="date" name="from" value="<?= e($f['from']) ?>"></label>
+                <label>To <input type="date" name="to" value="<?= e($f['to']) ?>"></label>
+                <label>Rows per page
+                    <select class="form-select" name="limit">
+                        <?php foreach (ADM_AUDIT_PAGE_SIZES as $n): ?><option value="<?= $n ?>" <?= $f['limit'] === $n ? 'selected' : '' ?>><?= $n ?></option><?php endforeach; ?></select></label>
+            </div>
+        </form>
+
+        <div class="aud-quick">Quick range:
+            <a class="aud-pill<?= $range === 'today' ? ' on' : '' ?>" href="<?= e(adm_audit_link($f, ['from' => $tStr, 'to' => $tStr, 'page' => null])) ?>">Today</a>
+            <a class="aud-pill<?= $range === '7d' ? ' on' : '' ?>" href="<?= e(adm_audit_link($f, ['from' => $d7, 'to' => null, 'page' => null])) ?>">Last 7 days</a>
+            <a class="aud-pill<?= $range === '30d' ? ' on' : '' ?>" href="<?= e(adm_audit_link($f, ['from' => $d30, 'to' => null, 'page' => null])) ?>">Last 30 days</a>
+            <a class="aud-pill<?= $range === 'all' ? ' on' : '' ?>" href="<?= e(adm_audit_link($f, ['from' => null, 'to' => null, 'page' => null])) ?>">All time</a>
+        </div>
+
+        <?php if ($chips): ?>
+            <div class="aud-chips">
+                <?php foreach ($chips as [$text, $over]): ?>
+                    <a class="aud-chip" href="<?= e(adm_audit_link($f, $over + ['page' => null])) ?>" title="Remove this filter"><?= e($text) ?> <i class="fa-solid fa-xmark"></i></a>
+                <?php endforeach; ?>
+                <a class="aud-clear" href="admin.php?tab=audit">Clear all</a>
+            </div>
+        <?php endif; ?>
+
+        <?php if ($total > 0) adm_audit_pager($f, $page, $pages, $total); ?>
+
+        <?php if (!$d['audit'] && $total === 0 && $page > 1): ?>
+            <div class="aud-empty"><i class="fa-regular fa-folder-open"></i><p>There are no entries on this page. <a href="<?= e(adm_audit_link($f, ['page' => null])) ?>">Back to page 1</a></p></div>
+        <?php elseif (!$d['audit']): ?>
+            <div class="aud-empty"><i class="fa-regular fa-folder-open"></i>
+                <p>No entries match<?= $chips ? ' these filters' : '' ?>.<?= $chips ? ' <a href="admin.php?tab=audit">Clear all filters</a>' : '' ?></p></div>
+        <?php else: adm_audit_list($d['audit']); endif; ?>
+
+        <?php if ($total > 0 && $pages > 1) adm_audit_pager($f, $page, $pages, $total); ?>
+
+        <p class="adm-muted" style="margin:14px 0 0;font-size:13px;"><i class="fa-solid fa-lock"></i> Append-only: the database blocks any UPDATE or DELETE on the audit log, and this page offers no way to change it. Password hashes are never recorded. Times are Philippine time.</p>
+    </section>
+    <script>
+        // Apply a dropdown or date choice straight away (the Search button still works without JavaScript).
+        document.querySelectorAll('#audFilter select, #audFilter input[type=date]').forEach(function (el) {
+            el.addEventListener('change', function () { el.form.submit(); });
+        });
+    </script>
 <?php endif; ?>
 
 <?php render_footer(); ?>

@@ -207,6 +207,49 @@ function start_guest_session(): void
     ];
 }
 
+/**
+ * Writes a sign-out entry to the audit log for whoever is signed in:
+ *   - staff (admin / health worker): CALL sp_record_logout        (agap_auth connection)
+ *   - a resident in the portal:      CALL sp_record_resident_logout (agap_resident_auth connection)
+ * Call it BEFORE the session is cleared. It is a no-op for guests and it never throws:
+ * signing out must always work, even if the database is unreachable.
+ * $reason: 'manual' (clicked Log out) or 'idle' (inactivity timeout, staff only).
+ */
+function agap_record_logout(string $reason = 'manual'): void
+{
+    $user  = $_SESSION['user'] ?? null;
+    $staff = is_array($user)
+        && ($user['auth_backend'] ?? '') === 'postgresql'
+        && in_array($user['role'] ?? '', ['admin', 'health_worker'], true);
+
+    try {
+        if (!$staff) {
+            // Residents have no users row; they sign in with name + birth date.
+            $rid = filter_var($_SESSION['resident']['resident_id'] ?? null, FILTER_VALIDATE_INT);
+            if ($rid === false || $rid < 1) {
+                return;
+            }
+            $st = pg_db('resident_auth')->prepare('CALL sp_record_resident_logout(:id::bigint)');
+            $st->bindValue(':id', $rid, PDO::PARAM_INT);
+            $st->execute();
+            $st->closeCursor();
+            return;
+        }
+
+        $id = filter_var($_SESSION['user_id'] ?? ($user['user_id'] ?? ($user['id'] ?? null)), FILTER_VALIDATE_INT);
+        if ($id === false || $id < 1) {
+            return;
+        }
+        $st = pg_db('auth')->prepare('CALL sp_record_logout(:id::integer, :reason::text)');
+        $st->bindValue(':id', $id, PDO::PARAM_INT);
+        $st->bindValue(':reason', $reason === 'idle' ? 'idle' : 'manual', PDO::PARAM_STR);
+        $st->execute();
+        $st->closeCursor();
+    } catch (Throwable $e) {
+        error_log('AGAPBAYAN sign-out audit error: ' . $e->getMessage());
+    }
+}
+
 function require_login(): void
 {
     $user = current_user();
@@ -223,7 +266,7 @@ function require_login(): void
     $now  = time();
     $last = (int) ($_SESSION['last_activity'] ?? $now);
     if ($now - $last > AGAP_SESSION_IDLE_TIMEOUT) {
-        header('Location: login.php?logout=1');
+        header('Location: login.php?logout=1&reason=idle');   // login.php records the "signed out after inactivity" audit entry
         exit;
     }
     $_SESSION['last_activity'] = $now;

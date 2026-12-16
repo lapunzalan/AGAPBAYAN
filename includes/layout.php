@@ -16,6 +16,7 @@ function render_header(string $pageTitle = 'AGAPBAYAN'): void
     $navItems = [
         ['label' => 'Dashboard', 'hint' => 'Overview of health activity and the area map', 'href' => 'index.php', 'icon' => 'fa-chart-line', 'active' => $currentScript === 'index.php' && ($currentTab === '' || $currentTab === 'overview')],
         ['label' => 'Health Reports', 'hint' => 'Record and search resident health visits', 'href' => 'health-reports.php', 'icon' => 'fa-notes-medical', 'active' => $currentScript === 'health-reports.php'],
+        ['label' => 'Concerns', 'hint' => 'Review concerns sent by residents from the public page', 'href' => 'concerns.php', 'icon' => 'fa-clipboard-list', 'active' => $currentScript === 'concerns.php'],
         ['label' => 'Residents', 'hint' => 'Find and register barangay residents', 'href' => 'community.php?tab=residents', 'icon' => 'fa-users', 'active' => $currentScript === 'community.php' && $currentTab === 'residents'],
         ['label' => 'Medicine & Supplies', 'hint' => 'Check stock, expiry dates and record items given out', 'href' => 'inventory.php', 'icon' => 'fa-boxes-stacked', 'active' => $currentScript === 'inventory.php'],
         ['label' => 'Health Services', 'hint' => 'Services the health center offers to residents', 'href' => 'community.php?tab=services', 'icon' => 'fa-stethoscope', 'active' => $currentScript === 'community.php' && ($currentTab === '' || $currentTab === 'services')],

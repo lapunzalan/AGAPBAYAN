@@ -263,8 +263,9 @@ function api_trim_more(array &$rows, int $limit): bool
 /* =========================================================
    SESSION / PRINCIPAL
 ========================================================= */
-function api_destroy_session(): void
+function api_destroy_session(string $reason = 'manual'): void
 {
+    agap_record_logout($reason);   // staff only, audit entry "signed out" / "signed out after being inactive"; never throws
     $_SESSION = [];
     if (session_status() === PHP_SESSION_ACTIVE) {
         session_regenerate_id(true);
@@ -286,7 +287,7 @@ function api_principal(): array
     if ($u && ($u['auth_backend'] ?? '') === 'postgresql' && in_array($u['role'] ?? '', API_ROLES_STAFF, true)) {
         $now = time();
         if ($now - (int) ($_SESSION['last_activity'] ?? $now) > AGAP_SESSION_IDLE_TIMEOUT) {
-            api_destroy_session();
+            api_destroy_session('idle');
             return $p = ['kind' => 'anon', 'key' => 'anon', 'expired' => true];
         }
         $_SESSION['last_activity'] = $now;
@@ -556,6 +557,13 @@ function api_routes(): array
                 api_throttle_hit('resident_login');
                 if (count($rows) > 1) api_fail(409, 'ambiguous_identity', 'We could not uniquely identify you. Please visit the health center.');
                 api_fail(401, 'resident_not_found', 'No matching resident record was found.');
+            }
+            // Audit the resident sign-in (residents have no users row). Never blocks the portal.
+            try {
+                $rip = filter_var($_SERVER['REMOTE_ADDR'] ?? '', FILTER_VALIDATE_IP) ?: null;
+                api_write('resident_auth', fn (PDO $pdo) => api_exec($pdo, 'CALL sp_record_resident_login(?::bigint, ?::inet)', [(string) $rows[0]['resident_id'], $rip]));
+            } catch (Throwable $e) {
+                error_log('AGAPBAYAN sp_record_resident_login error: ' . $e->getMessage());
             }
             session_regenerate_id(true);
             unset($_SESSION['guest'], $_SESSION['user']);

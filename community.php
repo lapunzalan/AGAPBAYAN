@@ -343,7 +343,7 @@ function comm_validate_announcement(array $in): array
 function comm_post_residents(bool $isAdmin): array
 {
     $action = (string) ($_POST['action'] ?? '');
-    if (!in_array($action, ['create', 'update', 'delete'], true)) {
+    if (!in_array($action, ['create', 'update', 'deactivate'], true)) {
         throw new InvalidArgumentException('Invalid action.');
     }
     $actor = comm_actor_id();
@@ -352,14 +352,14 @@ function comm_post_residents(bool $isAdmin): array
         throw new InvalidArgumentException('Resident not found.');
     }
 
-    if ($action === 'delete') {
+    if ($action === 'deactivate') {
         if (!$isAdmin) {
-            throw new InvalidArgumentException('Only administrators can delete residents.');
+            throw new InvalidArgumentException('Only administrators can deactivate residents.');
         }
         comm_write(function (PDO $pdo) use ($actor, $rid): void {
             comm_exec($pdo, 'CALL sp_deactivate_resident(?::integer, ?::bigint)', [(string) $actor, (string) $rid]);
         });
-        return ['msg' => "Resident RES-$rid deleted.", 'table' => 'residents', 'ref' => $rid];
+        return ['msg' => "Resident RES-$rid deactivated. They no longer appear in the registry; their health reports are kept.", 'table' => 'residents', 'ref' => $rid];
     }
 
     $in = comm_validate_resident($_POST);
@@ -566,7 +566,7 @@ if ($tab === 'residents') {
             $error = 'The resident could not be opened for editing.';
         }
     }
-    if (($posted['action'] ?? '') === 'delete') $posted = [];
+    if (($posted['action'] ?? '') === 'deactivate') $posted = [];
 
     $pageUrl = static fn (int $p): string => 'community.php?' . http_build_query(array_filter(
         ['tab' => 'residents', 'q' => $q, 'purok' => $purokFilter, 'page' => $p > 1 ? $p : null], static fn ($v) => $v !== null && $v !== ''));
@@ -638,11 +638,11 @@ if ($tab === 'residents') {
                     <td style="white-space:nowrap;">
                         <a class="btn btn-primary btn-small" href="<?= commEscape($pageUrl($page) . '&edit=' . (int) $r['resident_id']) ?>">Edit</a>
                         <?php if ($isAdmin): ?>
-                            <form method="post" action="community.php?tab=residents" style="display:inline;" onsubmit="return confirm('Delete resident RES-<?= (int) $r['resident_id'] ?>? Their health reports are kept.');">
+                            <form method="post" action="community.php?tab=residents" style="display:inline;" onsubmit="return confirm('Deactivate resident RES-<?= (int) $r['resident_id'] ?>? They will no longer appear in the registry, but their health reports are kept.');">
                                 <input type="hidden" name="csrf_token" value="<?= commEscape($csrf) ?>">
-                                <input type="hidden" name="action" value="delete">
+                                <input type="hidden" name="action" value="deactivate">
                                 <input type="hidden" name="resident_id" value="<?= (int) $r['resident_id'] ?>">
-                                <button type="submit" class="btn btn-danger btn-small">Delete</button>
+                                <button type="submit" class="btn btn-danger btn-small" title="Hide this resident from the registry (admin only)">Deactivate</button>
                             </form>
                         <?php endif; ?>
                     </td>

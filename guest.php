@@ -65,6 +65,7 @@ function g_rows(PDO $pdo, string $sql, array $params = []): array
 function g_cached(string $key, int $ttl, callable $loader): array
 {
     if (function_exists('apcu_fetch') && filter_var(ini_get('apc.enabled'), FILTER_VALIDATE_BOOLEAN)) {
+        $ok = false;
         $hit = apcu_fetch('agap_guest:' . $key, $ok);
         if ($ok && is_array($hit)) {
             return $hit;
@@ -97,7 +98,8 @@ function g_valid_birth_date(string $value): ?string
     return $value;
 }
 
-/** Shows a stored reference ('#123') in the public REP-123 format; CR- numbers are left as they are. */
+/** Two different records: a CONCERN (CR-000123, sent by the resident) and a HEALTH REPORT
+ *  (REP-123, recorded by health center staff). Shows a stored '#123' as REP-123; CR- numbers stay as they are. */
 function g_ref_label($ref): string
 {
     $ref = (string) $ref;
@@ -277,7 +279,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $_SESSION['guest_concern_times'] = $sent;
             unset($_SESSION['guest_concern_old']);
             $_SESSION['guest_flash_success'] = 'Your concern was sent to the barangay health workers. Your reference number is '
-                . g_ref_label($reference) . '. Keep it, together with your last and first name, to track the status of this report under Track My Reports.';
+                . g_ref_label($reference) . '. Keep it, together with your last and first name, to track this concern under Track My Concerns. A concern is a message for the health workers; it is not a health record.';
         } catch (Throwable $e) {
             $code = $e instanceof PDOException ? (string) $e->getCode() : '';
             if ($code === '54000') {
@@ -459,7 +461,7 @@ $pageTitles = [
     'services'      => 'Health Services',
     'announcements' => 'Announcements',
     'report'        => 'Report a Concern',
-    'track'         => 'Track Reports',
+    'track'         => 'Track My Concerns',
     'faq'           => 'FAQs',
     'contact'       => 'Contact & Location',
     'support'       => 'Resident Support',
@@ -600,7 +602,7 @@ $pageTitles = [
             <a href="guest.php?page=report<?= $embedQuery ?>" class="g-resource-card">
                 <span class="g-icon-badge tool-icon"><i class="fa-solid fa-clipboard-list"></i></span>
                 <h3>Report a Concern</h3>
-                <p>Send a health or sanitation concern and track its status</p>
+                <p>Send a health or sanitation concern to the health workers and track it with your CR- number</p>
                 <span class="g-explore-link resource-open">Explore <i class="fa-solid fa-arrow-right"></i></span>
             </a>
 
@@ -702,7 +704,7 @@ $pageTitles = [
     ========================================================= */
     } elseif ($page === 'report') {
     ?>
-        <nav class="v2-tabs" aria-label="Resource sections"><a href="guest.php?page=report<?= $embedQuery ?>" class="active" aria-current="page">Report a Concern</a><a href="guest.php?page=track<?= $embedQuery ?>">Track My Reports</a></nav>
+        <nav class="v2-tabs" aria-label="Resource sections"><a href="guest.php?page=report<?= $embedQuery ?>" class="active" aria-current="page">Report a Concern</a><a href="guest.php?page=track<?= $embedQuery ?>">Track My Concerns</a></nav>
         <div class="g-section-head">
             <div>
                 <span class="g-eyebrow guest-eyebrow">RESIDENT REPORTING</span>
@@ -777,7 +779,7 @@ $pageTitles = [
               <small id="cnCount" aria-live="polite"><?= mb_strlen($oldDesc) ?> / 500 characters</small>
             </fieldset>
 
-            <div class="v3-notice"><strong>Privacy Notice</strong><p>Authorized health staff will review submitted concerns. Do not include other people's names or your address in the description. You can check the status later under Track My Reports after verifying your resident record.</p></div>
+            <div class="v3-notice"><strong>Privacy Notice</strong><p>Authorized health staff will review submitted concerns. A concern is a message to the health workers, not a health record. Do not include other people's names or your address in the description. You can check its status later under Track My Concerns.</p></div>
             <label class="v3-consent" for="cnConsent"><input id="cnConsent" type="checkbox" name="consent" value="1" required> I understand and agree to submit this concern for staff review.</label>
             <button type="submit" class="g-btn g-btn-primary">Submit Concern</button>
           </form>
@@ -840,21 +842,21 @@ $pageTitles = [
     ========================================================= */
     } elseif ($page === 'track') {
     ?>
-        <nav class="v2-tabs" aria-label="Resource sections"><a href="guest.php?page=report<?= $embedQuery ?>">Report a Concern</a><a href="guest.php?page=track<?= $embedQuery ?>" class="active" aria-current="page">Track My Reports</a></nav>
-        <div class="g-section-head"><div><span class="g-eyebrow guest-eyebrow">REPORT STATUS</span><p>Check the status of concerns you have sent to the health center.</p></div></div>
+        <nav class="v2-tabs" aria-label="Resource sections"><a href="guest.php?page=report<?= $embedQuery ?>">Report a Concern</a><a href="guest.php?page=track<?= $embedQuery ?>" class="active" aria-current="page">Track My Concerns</a></nav>
+        <div class="g-section-head"><div><span class="g-eyebrow guest-eyebrow">REPORT STATUS</span><p>Check the status of concerns you sent (CR- numbers). A concern is not a health report: health reports are visits recorded by the health center (REP- numbers).</p></div></div>
         <?php
         $trackResult = $_SESSION['guest_track_result'] ?? null;
         $trackOld    = (string) ($_SESSION['guest_track_old'] ?? '');
         unset($_SESSION['guest_track_result'], $_SESSION['guest_track_old']);
         ?>
         <section class="g-card v3-report" id="trackByReference">
-            <div class="v3-heading"><i class="fa-solid fa-magnifying-glass-chart"></i><div><h3>Track a Report</h3><p>Enter the reference number you received when you submitted your concern.</p></div></div>
+            <div class="v3-heading"><i class="fa-solid fa-magnifying-glass-chart"></i><div><h3>Track a Concern</h3><p>Enter the CR- reference number you received when you sent your concern. If the health center recorded a visit for you, you can also enter its REP- number.</p></div></div>
             <form method="POST" action="guest.php?page=track<?= $embedQuery ?>" class="g-form">
                 <input type="hidden" name="csrf_token" value="<?= g_escape($csrf) ?>">
                 <input type="hidden" name="action" value="track_reference">
                 <fieldset>
                     <div class="v3-fields">
-                        <label for="trkRef">Reference Number<input id="trkRef" type="text" name="reference_no" maxlength="20" required placeholder="REP-1000123" autocomplete="off" autocapitalize="characters" pattern="([Cc][Rr]-|[Rr][Ee][Pp]-?|#)?[0-9]{1,12}" value="<?= g_escape($trackOld) ?>"></label>
+                        <label for="trkRef">Reference Number<input id="trkRef" type="text" name="reference_no" maxlength="20" required placeholder="CR-000123" autocomplete="off" autocapitalize="characters" pattern="([Cc][Rr]-|[Rr][Ee][Pp]-?|#)?[0-9]{1,12}" value="<?= g_escape($trackOld) ?>"></label>
                     </div>
                     <div class="v3-fields">
                         <label for="trkRefLast">Last Name<input id="trkRefLast" type="text" name="last_name" maxlength="80" required placeholder="Dela Cruz" autocomplete="family-name"></label>
@@ -893,10 +895,10 @@ $pageTitles = [
             <?php endif; ?>
         </section>
 
-        <div class="v3-notice"><i class="fa-solid fa-lock"></i> To see <strong>all</strong> reports linked to you, verify your resident record below with your name and birthday.</div>
+        <div class="v3-notice"><i class="fa-solid fa-lock"></i> To see <strong>all</strong> concerns linked to you, verify your resident record below with your name and birthday.</div>
         <?php if (empty($residentAccount)): ?>
         <section class="g-card v3-report">
-            <div class="v3-heading"><i class="fa-solid fa-user-lock"></i><div><h3>Resident Verification</h3><p>Enter your details to check your resident record.</p></div></div>
+            <div class="v3-heading"><i class="fa-solid fa-user-lock"></i><div><h3>Resident Verification</h3><p>Enter your details to see all the concerns linked to your record.</p></div></div>
             <form method="POST" action="guest.php?page=track<?= $embedQuery ?>" class="g-form">
                 <input type="hidden" name="csrf_token" value="<?= g_escape($csrf) ?>">
                 <input type="hidden" name="action" value="resident_lookup">
@@ -914,7 +916,7 @@ $pageTitles = [
         <section class="g-card v3-report">
             <div class="v3-heading"><i class="fa-solid fa-circle-check"></i><div><h3><?= g_escape($residentAccount['full_name']) ?></h3><p><?= g_escape($residentAccount['purok']) ?></p></div></div>
             <?php if (!$myConcerns): ?>
-                <p><?= $dbUnavailable ? 'Your reports could not be loaded right now. Please try again in a moment.' : 'No concerns are linked to your record yet. After you submit one it will appear here with its status.' ?></p>
+                <p><?= $dbUnavailable ? 'Your concerns could not be loaded right now. Please try again in a moment.' : 'No concerns are linked to your record yet. After you submit one it will appear here with its status.' ?></p>
                 <p><a href="guest.php?page=report<?= $embedQuery ?>">Report a concern</a></p>
             <?php else: ?>
                 <div class="g-table-wrap">
@@ -978,7 +980,7 @@ $pageTitles = [
             <details class="g-card v2-faq"><summary>Are consultations and medicines free?</summary><p>Primary consultations, maternal check-ups, and routine childhood immunizations are free for Barangay San Francisco residents. Maintenance medicines are dispensed free while stocks last.</p></details>
             <details class="g-card v2-faq"><summary>Do I need an account to browse services or announcements?</summary><p>No. You can view services, schedules, and announcements without an account. Residents may optionally verify their record with their name and date of birth on the Track page.</p></details>
             <details class="g-card v2-faq"><summary>What should I bring on my visit?</summary><p>Please bring a valid ID or proof of residency in Barangay San Francisco, plus your maternal health booklet, child immunization card, or previous prescription if applicable.</p></details>
-            <details class="g-card v2-faq"><summary>How do I raise a non-emergency concern?</summary><p>Use Report a Concern on the home page to send it to the barangay health workers online, then check its status under Track My Reports. You can also visit the health center during regular clinic hours (Monday to Friday, 8:00 AM – 5:00 PM) and speak with a barangay health worker.</p></details>
+            <details class="g-card v2-faq"><summary>How do I raise a non-emergency concern?</summary><p>Use Report a Concern on the home page to send it to the barangay health workers online, then check its status under Track My Concerns using your CR- number. A concern is only a message to the health workers; it does not create a health record. You can also visit the health center during regular clinic hours (Monday to Friday, 8:00 AM – 5:00 PM) and speak with a barangay health worker.</p></details>
         </div>
         <?php endif; ?>
     <?php } ?>
